@@ -26,16 +26,35 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate Missing Android Wrapper
+      - name: Generate Android Wrapper
         run: |
           if [ ! -f android/gradlew ]; then
             flutter create --platforms=android .
           fi
 
-      - name: Upgrade Gradle Wrapper
+      - name: Fix Gradle and AGP Versions
         run: |
-          sed -i 's/gradle-[0-9.]*-all.zip/gradle-9.3.1-all.zip/' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i 's/gradle-[0-9.]*-all.zip/gradle-9.5.0-all.zip/' android/gradle/wrapper/gradle-wrapper.properties
+
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          p = Path("android/settings.gradle.kts")
+          s = p.read_text()
+          s, n = re.subn(
+              r'(id\(["\']com\.android\.application["\']\)\s+version\s+["\'])[^"\']+',
+              r'\g<1>9.1.1',
+              s
+          )
+          if n == 0:
+              raise SystemExit("ERROR: AGP version declaration not found")
+          p.write_text(s)
+          print("AGP updated to 9.1.1")
+          PY
+
           cat android/gradle/wrapper/gradle-wrapper.properties
+          grep 'com.android.application' android/settings.gradle.kts
 
       - name: Install Dependencies
         run: flutter pub get
