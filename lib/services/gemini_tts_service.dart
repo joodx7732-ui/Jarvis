@@ -19,7 +19,7 @@ class GeminiTtsService {
     final clean = text.trim();
     if (clean.isEmpty) return false;
 
-    final key = SettingsService.instance.geminiTtsApiKey.trim();
+    final key = SettingsService.instance.apiKey.trim();
     if (key.isEmpty) {
       debugPrint('[GeminiTts] Add a Gemini TTS API key in Settings.');
       return false;

@@ -23,7 +23,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   late final TextEditingController _baseUrlController;
   late final TextEditingController _apiKeyController;
-  late final TextEditingController _geminiTtsKeyController;
   late final TextEditingController _modelController;
   late final TextEditingController _tokenController;
   late final TextEditingController _chatsController;
@@ -41,7 +40,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     _baseUrlController = TextEditingController(text: _settings.baseUrl);
     _apiKeyController = TextEditingController(text: _settings.apiKey);
-    _geminiTtsKeyController = TextEditingController(text: _settings.geminiTtsApiKey);
     _modelController = TextEditingController(text: _settings.model);
     _tokenController = TextEditingController(text: _settings.telegramToken);
     _chatsController =
@@ -55,7 +53,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     for (final c in [
       _baseUrlController,
       _apiKeyController,
-      _geminiTtsKeyController,
       _modelController,
     ]) {
       c.addListener(_onAiFieldChanged);
@@ -79,7 +76,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     for (final c in [
       _baseUrlController,
       _apiKeyController,
-      _geminiTtsKeyController,
       _modelController,
     ]) {
       c.removeListener(_onAiFieldChanged);
@@ -92,7 +88,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     _baseUrlController.dispose();
     _apiKeyController.dispose();
-    _geminiTtsKeyController.dispose();
     _modelController.dispose();
     _tokenController.dispose();
     _chatsController.dispose();
@@ -128,7 +123,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool get _aiDirty =>
       _baseUrlController.text.trim() != _settings.baseUrl ||
       _apiKeyController.text.trim() != _settings.apiKey ||
-      _geminiTtsKeyController.text.trim() != _settings.geminiTtsApiKey ||
       _modelController.text.trim() != _settings.model;
 
   bool get _telegramDirty =>
@@ -169,7 +163,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _saveAiSettings() async {
     await _settings.setBaseUrl(_baseUrlController.text);
     await _settings.setApiKey(_apiKeyController.text);
-    await _settings.setGeminiTtsApiKey(_geminiTtsKeyController.text);
     await _settings.setModel(_modelController.text);
     if (!mounted) return;
     setState(() {});
@@ -442,20 +435,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             prefixIcon: const Icon(Icons.psychology_outlined, size: 20),
           ),
           const SizedBox(height: 12),
-          GlassTextField(
-            controller: _geminiTtsKeyController,
-            labelText: _lang('জেমিনি ভয়েস এপিআই কী', 'Gemini TTS API Key'),
-            hintText: 'AIza...',
-            obscureText: _obscureKey,
-            prefixIcon: const Icon(Icons.record_voice_over_rounded, size: 20),
-            suffixIcon: IconButton(
-              icon: Icon(
-                _obscureKey ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-                size: 18,
-              ),
-              onPressed: () => setState(() => _obscureKey = !_obscureKey),
-            ),
-          ),
+
           const SizedBox(height: 6),
           Text(
             'Speech generation uses Gemini 3.8 Flash-Lite TTS only. No Edge or device TTS fallback.',
