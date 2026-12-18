@@ -32,6 +32,11 @@ jobs:
             flutter create --platforms=android .
           fi
 
+      - name: Upgrade Gradle Wrapper
+        run: |
+          sed -i 's/gradle-[0-9.]*-all.zip/gradle-9.3.1-all.zip/' android/gradle/wrapper/gradle-wrapper.properties
+          cat android/gradle/wrapper/gradle-wrapper.properties
+
       - name: Install Dependencies
         run: flutter pub get
 
