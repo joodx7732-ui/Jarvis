@@ -32,12 +32,37 @@ class SettingsService extends ChangeNotifier {
 
   Future<void> init() async {
     _prefs ??= await SharedPreferences.getInstance();
-    // Ensure system prompt is enabled so models always receive the agent action grammar
+
     if (_prefs?.getBool('ai_use_system_prompt') != true) {
       await _prefs?.setBool('ai_use_system_prompt', true);
     }
-  }
 
+    // Migrate old provider settings to Gemini only once.
+    final oldProvider = _prefs?.getString('ai_provider');
+    final oldModel = _prefs?.getString('ai_model');
+
+    if (oldProvider != 'gemini') {
+      await _prefs?.setString('ai_provider', 'gemini');
+      await _prefs?.setString(
+        'ai_base_url',
+        'https://generativelanguage.googleapis.com/v1beta/openai',
+      );
+      await _prefs?.setString('ai_model', 'gemini-3.5-flash-lite');
+    } else {
+      if (oldModel == null ||
+          oldModel.isEmpty ||
+          oldModel == 'gemini-2.0-flash' ||
+          oldModel == 'gemini-3.8-flash') {
+        await _prefs?.setString('ai_model', 'gemini-3.5-flash-lite');
+      }
+      if ((_prefs?.getString('ai_base_url') ?? '').isEmpty) {
+        await _prefs?.setString(
+          'ai_base_url',
+          'https://generativelanguage.googleapis.com/v1beta/openai',
+        );
+      }
+    }
+  }
 
   // ------------------------------------------------------------------
   // App language and Gemini-only TTS
@@ -80,40 +105,14 @@ class SettingsService extends ChangeNotifier {
   /// Well-known OpenAI-compatible providers.
   static const Map<String, ({String label, String baseUrl, String model})>
   providers = {
-    'deepseek': (
-      label: 'DeepSeek',
-      baseUrl: 'https://api.deepseek.com/v1',
-      model: 'deepseek-chat',
-    ),
-    'openai': (
-      label: 'OpenAI',
-      baseUrl: 'https://api.openai.com/v1',
-      model: 'gpt-4o-mini',
-    ),
     'gemini': (
       label: 'Google Gemini',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      model: 'gemini-2.0-flash',
+      model: 'gemini-3.5-flash-lite',
     ),
-    'openrouter': (
-      label: 'OpenRouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      model: 'openai/gpt-4o-mini',
-    ),
-    'nvidia': (
-      label: 'NVIDIA NIM',
-      baseUrl: 'https://integrate.api.nvidia.com/v1',
-      model: 'meta/llama-3.3-70b-instruct',
-    ),
-    'ollama': (
-      label: 'Ollama (local)',
-      baseUrl: 'http://127.0.0.1:11434/v1',
-      model: 'llama3.2',
-    ),
-    'custom': (label: 'Custom (OpenAI-compatible)', baseUrl: '', model: ''),
   };
 
-  String get provider => _prefs?.getString('ai_provider') ?? 'deepseek';
+  String get provider => _prefs?.getString('ai_provider') ?? 'gemini';
   Future<void> setProvider(String value) async {
     await _prefs?.setString('ai_provider', value);
     final preset = providers[value];
@@ -127,7 +126,7 @@ class SettingsService extends ChangeNotifier {
   String get baseUrl =>
       _prefs?.getString('ai_base_url') ??
       providers[provider]?.baseUrl ??
-      providers['deepseek']!.baseUrl;
+      providers['gemini']!.baseUrl;
   Future<void> setBaseUrl(String value) async {
     await _prefs?.setString('ai_base_url', value.trim());
     notifyListeners();
@@ -142,7 +141,7 @@ class SettingsService extends ChangeNotifier {
   String get model =>
       _prefs?.getString('ai_model') ??
       providers[provider]?.model ??
-      'deepseek-chat';
+      'gemini-3.5-flash-lite';
   Future<void> setModel(String value) async {
     await _prefs?.setString('ai_model', value.trim());
     notifyListeners();
