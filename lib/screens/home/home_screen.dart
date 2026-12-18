@@ -169,7 +169,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     if (!started && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
             _lang('কথা শনাক্ত করা যাচ্ছে না—মাইক্রোফোনের অনুমতি পরীক্ষা করুন।', 'Speech recognition unavailable — check microphone permission.'),
           ),
@@ -344,7 +344,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                subtitle: const Text(
+                subtitle: Text(
                   _lang('কাজ চলছে', 'Live session in progress'),
                   style: TextStyle(fontSize: 11),
                 ),
@@ -352,11 +352,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ListTile(
               leading: const Icon(Icons.add_comment_outlined),
-              title: const Text(
+              title: Text(
                 _lang('নতুন চ্যাট', 'New chat'),
                 style: TextStyle(fontWeight: FontWeight.w600),
               ),
-              subtitle: const Text(
+              subtitle: Text(
                 _lang('বর্তমান কথোপকথন মুছুন', 'Clear the live transcript'),
                 style: TextStyle(fontSize: 11),
               ),
@@ -1254,7 +1254,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       children: [
                         const Icon(Icons.menu_book_outlined),
                         const SizedBox(width: 8),
-                        const Expanded(
+                        Expanded(
                           child: Text(
                             _lang('নোট ও জ্ঞানভান্ডার', 'Notes & Knowledge Base'),
                             style: TextStyle(

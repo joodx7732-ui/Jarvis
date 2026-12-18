@@ -196,7 +196,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppBar(
-        title: const Text(
+        title: Text(
           _lang('সেটিংস', 'Settings'),
           style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3),
         ),
@@ -395,7 +395,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             _lang('এআই মডেল নির্বাচন', 'Model Provider Preset'),
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
           ),
