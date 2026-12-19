@@ -911,7 +911,7 @@ class MainActivity : FlutterActivity() {
                     @Suppress("UNCHECKED_CAST")
                     val raw = (call.argument<Any>("responses") as? List<*>) ?: emptyList<Any?>()
                     val responses = raw.mapNotNull { item ->
-                        (item as? Map<*, *>)?.map { (k, v) -> k.toString() to v }
+                        (item as? Map<*, *>)?.map { (k, v) -> k.toString() to v }?.toMap()
                     }
                     if (responses.isEmpty()) {
                         result.error("BAD_ARGS", "No tool responses supplied", null)
@@ -946,7 +946,7 @@ class MainActivity : FlutterActivity() {
         val aChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         nativeChannel = aChannel
         setupPowerReceiver()
-        val nativeHandler: (MethodCall, MethodChannel.Result) -> Unit = { call, result ->
+        val nativeHandler: (MethodCall, MethodChannel.Result) -> Unit = handler@{ call, result ->
                 when (call.method) {
                     "openAppInfoSettings" -> {
                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -1019,7 +1019,7 @@ class MainActivity : FlutterActivity() {
                         val body = call.argument<String>("body") ?: ""
                         if (address.isEmpty() || body.isEmpty()) {
                             result.error("INVALID_SMS", "Phone number and message body are required", null)
-                            return@setMethodCallHandler
+                            return@handler
                         }
                         try {
                             val sms = SmsManager.getDefault()
@@ -1191,7 +1191,7 @@ class MainActivity : FlutterActivity() {
                         val path = call.argument<String>("path")
                         if (path.isNullOrEmpty()) {
                             result.error("INVALID_PATH", "Audio file path is empty", null)
-                            return@setMethodCallHandler
+                            return@handler
                         }
                         try {
                             playResult?.success(false)
@@ -1354,7 +1354,7 @@ class MainActivity : FlutterActivity() {
                                 val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startTime, endTime)
                                 if (stats.isNullOrEmpty()) {
                                     result.success(emptyList<Map<String, Any>>())
-                                    return@setMethodCallHandler
+                                    return@handler
                                 }
 
                                 val pm = packageManager
@@ -1419,7 +1419,7 @@ class MainActivity : FlutterActivity() {
                                 "create", "write" -> {
                                     if (fileName.isEmpty()) {
                                         result.error("INVALID_FILE", "File name cannot be empty", null)
-                                        return@setMethodCallHandler
+                                        return@handler
                                     }
                                     val file = File(targetDir, fileName)
                                     if (append && file.exists()) {
@@ -1440,7 +1440,7 @@ class MainActivity : FlutterActivity() {
                                     val file = File(targetDir, fileName)
                                     if (!file.exists()) {
                                         result.error("NOT_FOUND", "File $fileName not found in $folderName", null)
-                                        return@setMethodCallHandler
+                                        return@handler
                                     }
                                     val text = file.readText()
                                     result.success(mapOf(
