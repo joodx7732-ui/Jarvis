@@ -1050,7 +1050,7 @@ class MainActivity : FlutterActivity() {
                         val body = call.argument<String>("body") ?: ""
                         if (address.isEmpty() || body.isEmpty()) {
                             result.error("INVALID_SMS", "Phone number and message body are required", null)
-                            return@setMethodCallHandler
+                            return@nativeHandler
                         }
                         try {
                             val sms = SmsManager.getDefault()
@@ -1271,7 +1271,7 @@ class MainActivity : FlutterActivity() {
                         val path = call.argument<String>("path")
                         if (path.isNullOrEmpty()) {
                             result.error("INVALID_PATH", "Audio file path is empty", null)
-                            return@setMethodCallHandler
+                            return@nativeHandler
                         }
                         try {
                             playResult?.success(false)
@@ -1457,7 +1457,7 @@ class MainActivity : FlutterActivity() {
                                 val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startTime, endTime)
                                 if (stats.isNullOrEmpty()) {
                                     result.success(emptyList<Map<String, Any>>())
-                                    return@setMethodCallHandler
+                                    return@nativeHandler
                                 }
 
                                 val pm = packageManager
@@ -1522,7 +1522,7 @@ class MainActivity : FlutterActivity() {
                                 "create", "write" -> {
                                     if (fileName.isEmpty()) {
                                         result.error("INVALID_FILE", "File name cannot be empty", null)
-                                        return@setMethodCallHandler
+                                        return@nativeHandler
                                     }
                                     val file = File(targetDir, fileName)
                                     if (append && file.exists()) {
@@ -1543,7 +1543,7 @@ class MainActivity : FlutterActivity() {
                                     val file = File(targetDir, fileName)
                                     if (!file.exists()) {
                                         result.error("NOT_FOUND", "File $fileName not found in $folderName", null)
-                                        return@setMethodCallHandler
+                                        return@nativeHandler
                                     }
                                     val text = file.readText()
                                     result.success(mapOf(
