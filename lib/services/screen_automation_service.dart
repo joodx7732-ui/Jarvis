@@ -16,7 +16,7 @@ class ScreenAutomationService {
   static final ScreenAutomationService instance = ScreenAutomationService._();
 
   static const MethodChannel _channel =
-      MethodChannel('com.privateagent/native');
+      MethodChannel('com.privateagent/accessibility');
 
   List<ScreenNode> _lastNodes = const [];
   String? _lastError;
@@ -34,6 +34,16 @@ class ScreenAutomationService {
 
   /// True when root (su) is available.
   Future<bool> isRootReady() => RootService.instance.isRootAvailable();
+
+  /// Original-repo compatibility: true while AgentAccessibilityService is
+  /// bound. This is the strongest signal that screen control is live.
+  Future<bool> isServiceEnabled() async {
+    try {
+      return await _channel.invokeMethod<bool>('isServiceEnabled') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// True when the user has enabled JARVIS in Android accessibility settings.
   Future<bool> isAccessibilityEnabled() async {
@@ -83,9 +93,6 @@ class ScreenAutomationService {
           );
     return ready;
   }
-
-  /// Backward-compatible alias for automation readiness.
-  Future<bool> isServiceEnabled() => isAutomationReady();
 
   /// Triggers the root authorization prompt.
   Future<bool> requestRootAccess() => RootService.instance.requestRoot();

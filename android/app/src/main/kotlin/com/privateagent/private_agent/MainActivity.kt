@@ -36,6 +36,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.MethodCall
 import com.privateagent.private_agent.live.GeminiLiveEngine
 import java.io.File
 import java.util.Calendar
@@ -55,10 +56,12 @@ import kotlin.math.sqrt
 class MainActivity : FlutterActivity() {
 
     private val channelName = "com.privateagent/native"
+    private val accessibilityChannelName = "com.privateagent/accessibility"
     private val speechChannelName = "com.privateagent/speech"
     private val liveVoiceChannelName = "com.privateagent/live_voice"
     private val liveVoiceEventsName = "com.privateagent/live_voice/events"
     private var nativeChannel: MethodChannel? = null
+    private var accessibilityChannel: MethodChannel? = null
     private var speechChannel: MethodChannel? = null
     private var liveVoiceChannel: MethodChannel? = null
     private var liveVoiceEvents: EventChannel? = null
@@ -180,6 +183,8 @@ class MainActivity : FlutterActivity() {
         // Release the Gemini Live session and detach native channel sinks first.
         stopLiveSession("activity destroyed", emitDisconnected = false)
         liveEventSink = null
+        accessibilityChannel?.setMethodCallHandler(null)
+        accessibilityChannel = null
         liveVoiceChannel?.setMethodCallHandler(null)
         liveVoiceEvents?.setStreamHandler(null)
         liveVoiceChannel = null
@@ -926,7 +931,7 @@ class MainActivity : FlutterActivity() {
         val aChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         nativeChannel = aChannel
         setupPowerReceiver()
-        aChannel.setMethodCallHandler { call, result ->
+        val nativeHandler: (MethodCall, MethodChannel.Result) -> Unit = { call, result ->
                 when (call.method) {
                     "openAppInfoSettings" -> {
                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -995,7 +1000,13 @@ class MainActivity : FlutterActivity() {
                     }
 
                     "isAccessibilityServiceConnected" -> {
-                        result.success(AgentAccessibilityService.instance != null)
+                        result.success(AgentAccessibilityService.isConnected)
+                    }
+
+                    // Original-repo compatibility: ScreenAutomationService
+                    // called this to gate all agent work.
+                    "isServiceEnabled" -> {
+                        result.success(AgentAccessibilityService.isConnected)
                     }
 
                     "isAccessibilityServiceEnabled" -> {
@@ -1682,5 +1693,17 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        aChannel.setMethodCallHandler(nativeHandler)
+
+        // Original JARVIS builds used `com.privateagent/accessibility` for
+        // every hardware/system/UI method. Mirror the same handler here so
+        // both channel names work with this hybrid build.
+        val accessibilityChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            accessibilityChannelName
+        )
+        accessibilityChannel.setMethodCallHandler(nativeHandler)
+        this.accessibilityChannel = accessibilityChannel
     }
 }
