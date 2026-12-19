@@ -2,6 +2,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../../services/app_localization.dart';
+import '../../services/jarvis_debug_log_service.dart';
 import '../../services/personality_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/telegram_service.dart';
@@ -188,6 +189,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
 
                 _sectionHeader(
+                  icon: Icons.bug_report_rounded,
+                  title: context.t('ডিবাগ লগ', 'Debug log'),
+                  color: Colors.amberAccent,
+                ),
+                _debugLogCard(),
+                const SizedBox(height: 22),
+
+                _sectionHeader(
                   icon: Icons.shield_rounded,
                   title: context.t('স্বায়ত্তশাসিত J.A.R.V.I.S. কোর', 'Autonomous J.A.R.V.I.S. core'),
                   color: const Color(0xFF00E5FF),
@@ -227,6 +236,94 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _appearanceCard(),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _debugLogCard() {
+    final theme = Theme.of(context);
+    return Card(
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.15),
+          child: Icon(
+            Icons.bug_report_rounded,
+            size: 18,
+            color: theme.colorScheme.primary,
+          ),
+        ),
+        title: Text(context.t('Gemini ও root কমান্ড লগ', 'Gemini & root command log')),
+        subtitle: Text(context.t(
+          'finishReason, টোকেন, intent ও root exit/output — সব মাস্ক করে দেখুন।',
+          'View masked finishReason, tokens, intent and root exit/output.',
+        )),
+        trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 15),
+        onTap: _showDebugLog,
+      ),
+    );
+  }
+
+  Future<void> _showDebugLog() async {
+    final log = JarvisDebugLogService.instance;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.bug_report_rounded, size: 18),
+            const SizedBox(width: 8),
+            Text(context.t('ডিবাগ লগ', 'Debug log')),
+          ],
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 420,
+          child: AnimatedBuilder(
+            animation: log,
+            builder: (context, _) {
+              final entries = log.entries;
+              if (entries.isEmpty) {
+                return Center(
+                  child: Text(context.t(
+                    'এখনো কোনো লগ নেই।',
+                    'No log entries yet.',
+                  )),
+                );
+              }
+              return ListView.separated(
+                itemCount: entries.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  final entry = entries[index];
+                  return ListTile(
+                    dense: true,
+                    title: Text(
+                      '${entry.formattedTime}  ${entry.kind}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    subtitle: Text(
+                      entry.summary,
+                      style: const TextStyle(fontSize: 10.5),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: log.clear,
+            child: Text(context.t('মুছে ফেলুন', 'Clear')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(context.t('বন্ধ', 'Close')),
           ),
         ],
       ),

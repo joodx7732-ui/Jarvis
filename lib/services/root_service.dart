@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'app_localization.dart';
+import 'jarvis_debug_log_service.dart';
 
 /// Result of one allowlisted root action.
 class RootResult {
@@ -199,6 +200,22 @@ class RootService extends ChangeNotifier {
 
   /// Runs one allowlisted native action. See RootActions.kt for the list.
   Future<RootResult> runAction(
+    String action, {
+    Map<String, dynamic> params = const {},
+  }) async {
+    final started = DateTime.now();
+    final result = await _runActionImpl(action, params: params);
+    JarvisDebugLogService.instance.logRoot(
+      action: action,
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      elapsedMs: DateTime.now().difference(started).inMilliseconds,
+    );
+    return result;
+  }
+
+  Future<RootResult> _runActionImpl(
     String action, {
     Map<String, dynamic> params = const {},
   }) async {

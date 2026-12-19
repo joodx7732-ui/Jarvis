@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'app_localization.dart';
+import 'jarvis_debug_log_service.dart';
 import 'settings_service.dart';
 
 /// Error thrown for any Gemini API failure. [message] is always a
@@ -241,12 +242,28 @@ class GeminiClient {
             'Gemini returned an unexpected response.',
           ));
         }
+        final candidates = decoded['candidates'];
+        String? finishReason;
+        int? totalTokens;
+        if (candidates is List && candidates.isNotEmpty && candidates.first is Map) {
+          finishReason = candidates.first['finishReason']?.toString();
+        }
+        final usage = decoded['usageMetadata'];
+        if (usage is Map) {
+          totalTokens = (usage['totalTokenCount'] as num?)?.toInt();
+        }
+        JarvisDebugLogService.instance.logGemini(
+          finishReason: finishReason,
+          totalTokens: totalTokens,
+        );
         final text = _extractText(decoded);
         if (text != null && text.trim().isNotEmpty) return text;
         throw _emptyResponseError(decoded);
-      } on GeminiException {
+      } on GeminiException catch (e) {
+        JarvisDebugLogService.instance.logGemini(error: e.message);
         rethrow;
       } catch (e) {
+        JarvisDebugLogService.instance.logGemini(error: '$e');
         throw GeminiException(AppText.t(
           'Gemini উত্তর বিশ্লেষণ করা যায়নি: $e',
           'Could not parse the Gemini response: $e',

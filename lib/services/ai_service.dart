@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'app_localization.dart';
+import 'jarvis_debug_log_service.dart';
 import 'conversational_memory_service.dart';
 import 'gemini_client.dart';
 import 'hermes_evolution_service.dart';
@@ -1120,6 +1121,7 @@ ${AppText.responseLanguageRule}
               type = JarvisIntentType.chat;
           }
 
+          JarvisDebugLogService.instance.logGemini(intentType: typeStr);
           return JarvisIntent(
             type: type,
             spoken: spoken,
