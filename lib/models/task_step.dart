@@ -7,7 +7,10 @@ import 'dart:convert';
 /// {
 ///   "action": "click_text" | "click_at" | "type_text" | "press_enter" |
 ///             "scroll" | "swipe" | "press_back" | "press_home" |
-///             "open_app" | "wait" | "done",
+///             "open_app" | "install_apk" | "uninstall_app" |
+///             "list_files" | "search_files" | "read_file" | "write_file" |
+///             "send_sms" | "reply_message" | "foreground_app" |
+///             "wait" | "done",
 ///   "params": { ... },
 ///   "reasoning": "short explanation",
 ///   "is_complete": false
@@ -23,6 +26,15 @@ class TaskStep {
   static const actionPressBack = 'press_back';
   static const actionPressHome = 'press_home';
   static const actionOpenApp = 'open_app';
+  static const actionInstallApk = 'install_apk';
+  static const actionUninstallApp = 'uninstall_app';
+  static const actionListFiles = 'list_files';
+  static const actionSearchFiles = 'search_files';
+  static const actionReadFile = 'read_file';
+  static const actionWriteFile = 'write_file';
+  static const actionSendSms = 'send_sms';
+  static const actionReplyMessage = 'reply_message';
+  static const actionForegroundApp = 'foreground_app';
   static const actionWait = 'wait';
   static const actionDone = 'done';
 
@@ -36,6 +48,15 @@ class TaskStep {
     actionPressBack,
     actionPressHome,
     actionOpenApp,
+    actionInstallApk,
+    actionUninstallApp,
+    actionListFiles,
+    actionSearchFiles,
+    actionReadFile,
+    actionWriteFile,
+    actionSendSms,
+    actionReplyMessage,
+    actionForegroundApp,
     actionWait,
     actionDone,
   };
@@ -60,7 +81,60 @@ class TaskStep {
         : <String, dynamic>{};
 
     // Normalize action aliases commonly produced by various LLM models
-    if (rawAction == 'open' ||
+    if (rawAction == 'install_apk' || rawAction == 'installapk') {
+      rawAction = actionInstallApk;
+      if (!params.containsKey('path')) {
+        params['path'] = params['file'] ?? params['apk'] ?? params['target'] ?? '';
+      }
+    } else if (rawAction == 'uninstall' ||
+        rawAction == 'uninstall_app' ||
+        rawAction == 'remove_app') {
+      rawAction = actionUninstallApp;
+      if (!params.containsKey('app')) {
+        params['app'] = params['package'] ?? params['name'] ?? params['target'] ?? '';
+      }
+    } else if (rawAction == 'list_files' || rawAction == 'list_directory') {
+      rawAction = actionListFiles;
+      if (!params.containsKey('path')) {
+        params['path'] = params['folder'] ?? params['directory'] ?? '';
+      }
+    } else if (rawAction == 'search_files' || rawAction == 'find_file' ||
+        rawAction == 'search_file') {
+      rawAction = actionSearchFiles;
+      if (!params.containsKey('query')) {
+        params['query'] = params['name'] ?? params['file'] ?? params['target'] ?? '';
+      }
+    } else if (rawAction == 'read_file' || rawAction == 'open_file') {
+      rawAction = actionReadFile;
+      if (!params.containsKey('path')) {
+        params['path'] = params['file'] ?? params['target'] ?? '';
+      }
+    } else if (rawAction == 'write_file' || rawAction == 'create_file' ||
+        rawAction == 'save_file') {
+      rawAction = actionWriteFile;
+      if (!params.containsKey('path')) {
+        params['path'] = params['file'] ?? params['target'] ?? '';
+      }
+      if (!params.containsKey('content')) {
+        params['content'] = params['text'] ?? params['value'] ?? params['body'] ?? '';
+      }
+    } else if (rawAction == 'send_sms' || rawAction == 'send_message') {
+      rawAction = actionSendSms;
+      if (!params.containsKey('address')) {
+        params['address'] = params['to'] ?? params['phone'] ?? params['number'] ?? '';
+      }
+      if (!params.containsKey('body')) {
+        params['body'] = params['text'] ?? params['message'] ?? params['content'] ?? '';
+      }
+    } else if (rawAction == 'reply' || rawAction == 'reply_message' ||
+        rawAction == 'reply_notification') {
+      rawAction = actionReplyMessage;
+      if (!params.containsKey('text')) {
+        params['text'] = params['body'] ?? params['reply'] ?? params['message'] ?? '';
+      }
+    } else if (rawAction == 'foreground_app' || rawAction == 'current_app') {
+      rawAction = actionForegroundApp;
+    } else if (rawAction == 'open' ||
         rawAction == 'launch' ||
         rawAction == 'start' ||
         rawAction == 'launch_app' ||

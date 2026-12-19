@@ -49,7 +49,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   }
 
   Future<void> _refreshServiceState() async {
-    final enabled = await _automation.isRootReady();
+    final enabled = await _automation.isAutomationReady();
     if (mounted) setState(() => _serviceEnabled = enabled);
   }
 
@@ -319,12 +319,12 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     return _pageShell(
       theme,
       icon: Icons.developer_mode_rounded,
-      title: context.t('রুট অ্যাক্সেস দিন', 'Grant root access'),
+      title: context.t('স্ক্রিন কন্ট্রোল চালু করুন', 'Enable screen control'),
       subtitle: context.t(
-        'স্ক্রিন পড়া, ট্যাপ, টাইপ, স্ক্রল ও স্ক্রিনশট সবকিছু রুটের '
-        'অনুমোদিত অ্যাকশনের মাধ্যমে চলে — কোনো অ্যাক্সেসিবিলিটি সার্ভিস ব্যবহার হয় না।',
-        'Screen reading, taps, typing, scrolling and screenshots all run through '
-        'allowlisted root actions — no accessibility service is used.',
+        'স্ক্রিন পড়া, ট্যাপ, টাইপ, স্ক্রল ও স্ক্রিনশটের জন্য অ্যাক্সেসিবিলিটি '
+        'সার্ভিস অথবা রুট (su) — যেকোনো একটি চালু থাকলেই চলবে।',
+        'Screen reading, taps, typing, scrolling and screenshots work with either '
+        'the accessibility service or root (su) enabled.',
       ),
       children: [
         Card(
@@ -343,8 +343,8 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                 Expanded(
                   child: Text(
                     _serviceEnabled
-                        ? context.t('রুট সংযোগ সক্রিয় আছে', 'Root connection active')
-                        : context.t('রুট সংযোগ নেই', 'No root connection'),
+                        ? context.t('অটোমেশন অ্যাক্সেস সক্রিয়', 'Automation access active')
+                        : context.t('অ্যাক্সেসিবিলিটি বা রুট নেই', 'No accessibility or root'),
                     style: theme.textTheme.titleSmall
                         ?.copyWith(fontWeight: FontWeight.w600),
                   ),
@@ -361,6 +361,15 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         const SizedBox(height: 16),
         FilledButton.icon(
           onPressed: () async {
+            await _automation.openAccessibilitySettings();
+          },
+          icon: const Icon(Icons.accessibility_new_rounded),
+          label: Text(context.t(
+              'অ্যাক্সেসিবিলিটি সার্ভিস চালু করুন', 'Enable accessibility service')),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: () async {
             await _automation.requestRootAccess();
             await _refreshServiceState();
           },
@@ -376,10 +385,10 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         const SizedBox(height: 16),
         Text(
           context.t(
-            'ডিভাইসে root (su) চালু থাকলে এখানে অনুমতি চাইলে সুপারইউজার প্রম্পট আসবে। '
-            'root ছাড়া অ্যাপের কোনো কোর ফিচার চালু হবে না; প্রবেশের আগে root যাচাই করা হয়।',
-            'If the device is rooted (su), tapping here opens the superuser prompt. '
-            'Without root, no core feature starts; root is verified before the app opens.'),
+            'সেটিংস খুলে JARVIS Screen Control সার্ভিস চালু করুন, অথবা root (su) অনুমতি দিন। '
+            'যেকোনো একটি সক্রিয় থাকলেই অ্যাপ ও স্ক্রিন কন্ট্রোল চলবে।',
+            'Open settings and enable the JARVIS Screen Control service, or grant root (su). '
+            'Either one is enough for the app and screen control.'),
           style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant, height: 1.5),
         ),

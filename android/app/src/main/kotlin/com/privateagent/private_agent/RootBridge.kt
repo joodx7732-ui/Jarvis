@@ -15,6 +15,8 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.io.StringReader
+import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -313,7 +315,20 @@ object RootActions {
         "set_brightness",
         "get_brightness",
         "app_start",
-        "app_force_stop"
+        "app_force_stop",
+        "list_files",
+        "search_files",
+        "read_file",
+        "write_file",
+        "delete_file",
+        "make_dir",
+        "move_file",
+        "copy_file",
+        "install_apk",
+        "uninstall_package",
+        "list_packages",
+        "foreground_app",
+        "storage_roots"
     )
 
     fun execute(context: Context, action: String, args: Map<String, Any?>): Map<String, Any?> {
@@ -331,6 +346,19 @@ object RootActions {
             "get_brightness" -> getBrightness()
             "app_start" -> appStart(args)
             "app_force_stop" -> appForceStop(args)
+            "list_files" -> listFiles(args)
+            "search_files" -> searchFiles(args)
+            "read_file" -> readFile(context, args)
+            "write_file" -> writeFile(context, args)
+            "delete_file" -> deleteFile(args)
+            "make_dir" -> makeDir(args)
+            "move_file" -> moveOrCopy(args, move = true)
+            "copy_file" -> moveOrCopy(args, move = false)
+            "install_apk" -> installApk(args)
+            "uninstall_package" -> uninstallPackage(args)
+            "list_packages" -> listPackages(args)
+            "foreground_app" -> foregroundApp()
+            "storage_roots" -> storageRoots()
             else -> fail("unknown_action", "অনুমোদিত নয় এমন অ্যাকশন: $action")
         }
     }
@@ -576,6 +604,387 @@ object RootActions {
         val pkg = (args["package"] as? String)?.trim() ?: return fail("bad_args", "প্যাকেজ নাম প্রয়োজন")
         if (!isValidPackage(pkg)) return fail("bad_args", "প্যাকেজ নাম অবৈধ")
         return runAction("am force-stop $pkg")
+    }
+
+
+    // ------------------------------------------------------------------
+    // File manager / APK / package / foreground app actions
+    // ------------------------------------------------------------------
+
+    private fun listFiles(args: Map<String, Any?>): Map<String, Any?> {
+        val raw = (args["path"] as? String) ?: "/storage/emulated/0"
+        val path = safePath(raw) ?: return fail("bad_args", "অবৈধ ফোল্ডার পাথ")
+        val limit = (asInt(args["limit"]) ?: 200).coerceIn(1, 500)
+        val qp = shellQuote(path)
+        val cmd = "if [ -e $qp ]; then find $qp -mindepth 1 -maxdepth 1 " +
+            "-exec stat -c '%F|%s|%Y|%n' {} + 2>/dev/null | head -n $limit; " +
+            "else echo __JARVIS_NO_PATH__; fi"
+        val res = RootBridge.run(cmd, 12000L)
+        if (res.stdout.trim() == "__JARVIS_NO_PATH__") {
+            return fail("not_found", "ফোল্ডার পাওয়া যায়নি: $path")
+        }
+        if (!res.ok) return failure(res, "list_failed")
+        val entries = parseStatEntries(res.stdout).take(limit)
+        return success(
+            data = mapOf(
+                "path" to path,
+                "entries" to entries,
+                "count" to entries.size
+            ),
+            result = res
+        )
+    }
+
+    private fun searchFiles(args: Map<String, Any?>): Map<String, Any?> {
+        val query = (args["query"] as? String)?.trim().orEmpty()
+        if (query.isEmpty() || query.length > 128 ||
+            query.contains('\n') || query.contains('\r') || query.contains('\u0000')
+        ) {
+            return fail("bad_args", "খোঁজার নাম প্রয়োজন")
+        }
+        val raw = (args["path"] as? String) ?: "/storage/emulated/0"
+        val path = safePath(raw) ?: return fail("bad_args", "অবৈধ সার্চ পাথ")
+        val limit = (asInt(args["limit"]) ?: 100).coerceIn(1, 300)
+        val pattern = "*" + query + "*"
+        val cmd = "find ${shellQuote(path)} -iname ${shellQuote(pattern)} " +
+            "-exec stat -c '%F|%s|%Y|%n' {} + 2>/dev/null | head -n $limit"
+        val res = RootBridge.run(cmd, 15000L)
+        if (!res.ok) return failure(res, "search_failed")
+        val entries = parseStatEntries(res.stdout).take(limit)
+        return success(
+            data = mapOf(
+                "query" to query,
+                "path" to path,
+                "entries" to entries,
+                "count" to entries.size
+            ),
+            result = res
+        )
+    }
+
+    private fun readFile(context: Context, args: Map<String, Any?>): Map<String, Any?> {
+        val path = safePath(args["path"] as? String) ?: return fail("bad_args", "অবৈধ ফাইল পাথ")
+        val includeBase64 = args["includeBase64"] == true
+        val temp = File(context.cacheDir, "jarvis_read_${System.currentTimeMillis()}.bin")
+        try {
+            try { if (temp.exists()) temp.delete() } catch (_: Exception) {}
+            val qt = shellQuote(temp.absolutePath)
+            val cmd = "if [ -f ${shellQuote(path)} ]; then cp ${shellQuote(path)} $qt && chmod 644 $qt; " +
+                "elif [ -d ${shellQuote(path)} ]; then echo __JARVIS_IS_DIR__; false; " +
+                "else echo __JARVIS_NO_FILE__; false; fi"
+            val res = RootBridge.run(cmd, 15000L)
+            if (res.stdout.contains("__JARVIS_IS_DIR__")) {
+                return fail("is_directory", "এটি একটি ফোল্ডার, ফাইল নয়: $path")
+            }
+            if (res.stdout.contains("__JARVIS_NO_FILE__")) {
+                return fail("not_found", "ফাইল পাওয়া যায়নি: $path")
+            }
+            if (!res.ok || !temp.exists()) return failure(res, "read_failed")
+
+            val size = temp.length()
+            if (size > 8L * 1024L * 1024L) {
+                return fail("file_too_large", "ফাইলটি খুব বড় (${size} বাইট); সর্বোচ্চ 8 MB পড়া যায়")
+            }
+            val bytes = temp.readBytes()
+            val looksText = bytes.none { it == 0.toByte() }
+            if (looksText && size > 2L * 1024L * 1024L) {
+                return fail("file_too_large", "টেক্সট ফাইলটি খুব বড় (${size} বাইট); সর্বোচ্চ 2 MB পড়া যায়")
+            }
+
+            val data = HashMap<String, Any>()
+            data["path"] = path
+            data["size"] = size
+            data["isText"] = looksText
+            if (looksText) {
+                data["text"] = String(bytes, StandardCharsets.UTF_8)
+            }
+            if (includeBase64) {
+                data["base64"] = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            }
+            return success(data = data, result = res)
+        } catch (e: Exception) {
+            return fail("read_failed", "ফাইল পড়া ব্যর্থ: ${e.message}")
+        } finally {
+            try { temp.delete() } catch (_: Exception) {}
+        }
+    }
+
+    private fun writeFile(context: Context, args: Map<String, Any?>): Map<String, Any?> {
+        val path = safePath(args["path"] as? String) ?: return fail("bad_args", "অবৈধ ফাইল পাথ")
+        val content = args["content"] as? String ?: return fail("bad_args", "content প্রয়োজন")
+        val isBase64 = args["base64"] == true
+        val append = args["append"] == true
+        val mkdirs = args["mkdirs"] != false
+
+        val bytes = try {
+            if (isBase64) Base64.decode(content, Base64.DEFAULT)
+            else content.toByteArray(StandardCharsets.UTF_8)
+        } catch (e: Exception) {
+            return fail("bad_args", "Base64 ডেটা অবৈধ: ${e.message}")
+        }
+        if (bytes.size > 8 * 1024 * 1024) {
+            return fail("file_too_large", "লেখার ডেটা 8 MB এর বেশি হতে পারবে না")
+        }
+
+        val temp = File(context.cacheDir, "jarvis_write_${System.currentTimeMillis()}.bin")
+        try {
+            temp.writeBytes(bytes)
+            val parent = path.substringBeforeLast('/', missingDelimiterValue = "")
+            val prep = if (mkdirs && parent.isNotEmpty()) "mkdir -p ${shellQuote(parent)} && " else ""
+            val qt = shellQuote(temp.absolutePath)
+            val qd = shellQuote(path)
+            val cmd = if (append) {
+                "${prep}cat $qt >> $qd && chmod 644 $qd"
+            } else {
+                "${prep}cp $qt $qd && chmod 644 $qd"
+            }
+            val res = RootBridge.run(cmd, 15000L)
+            if (!res.ok) return failure(res, "write_failed")
+            return success(
+                data = mapOf(
+                    "path" to path,
+                    "bytes" to bytes.size,
+                    "appended" to append
+                ),
+                result = res
+            )
+        } catch (e: Exception) {
+            return fail("write_failed", "ফাইল লেখা ব্যর্থ: ${e.message}")
+        } finally {
+            try { temp.delete() } catch (_: Exception) {}
+        }
+    }
+
+    private fun deleteFile(args: Map<String, Any?>): Map<String, Any?> {
+        val path = safePath(args["path"] as? String) ?: return fail("bad_args", "অবৈধ ফাইল পাথ")
+        if (isProtectedPath(path)) {
+            return fail("protected_path", "এই গুরুত্বপূর্ণ সিস্টেম পাথ মুছে ফেলা যাবে না")
+        }
+        val recursive = args["recursive"] == true
+        val qp = shellQuote(path)
+        val cmd = if (recursive) {
+            "if [ -e $qp ]; then rm -rf $qp; else echo __JARVIS_NO_PATH__; false; fi"
+        } else {
+            "if [ -d $qp ]; then rmdir $qp; elif [ -e $qp ]; then rm -f $qp; " +
+                "else echo __JARVIS_NO_PATH__; false; fi"
+        }
+        val res = RootBridge.run(cmd, 15000L)
+        if (res.stdout.contains("__JARVIS_NO_PATH__")) {
+            return fail("not_found", "ফাইল বা ফোল্ডার পাওয়া যায়নি: $path")
+        }
+        if (!res.ok) return failure(res, "delete_failed")
+        return success(data = mapOf("path" to path, "deleted" to true), result = res)
+    }
+
+    private fun makeDir(args: Map<String, Any?>): Map<String, Any?> {
+        val path = safePath(args["path"] as? String) ?: return fail("bad_args", "অবৈধ ফোল্ডার পাথ")
+        val res = RootBridge.run("mkdir -p ${shellQuote(path)}", 10000L)
+        if (!res.ok) return failure(res, "make_dir_failed")
+        return success(data = mapOf("path" to path, "created" to true), result = res)
+    }
+
+    private fun moveOrCopy(args: Map<String, Any?>, move: Boolean): Map<String, Any?> {
+        val source = safePath(args["source"] as? String)
+            ?: return fail("bad_args", "অবৈধ source পাথ")
+        val destination = safePath(args["destination"] as? String)
+            ?: return fail("bad_args", "অবৈধ destination পাথ")
+        if (source == destination) return fail("bad_args", "source ও destination একই")
+        val recursive = args["recursive"] != false
+        val destParent = destination.substringBeforeLast('/', missingDelimiterValue = "")
+        val prep = if (destParent.isNotEmpty()) "mkdir -p ${shellQuote(destParent)} && " else ""
+        val qs = shellQuote(source)
+        val qd = shellQuote(destination)
+        val verb = if (move) "mv" else if (recursive) "cp -r" else "cp"
+        val cmd = "if [ -e $qs ]; then ${prep}$verb $qs $qd; " +
+            "else echo __JARVIS_NO_SOURCE__; false; fi"
+        val res = RootBridge.run(cmd, 20000L)
+        if (res.stdout.contains("__JARVIS_NO_SOURCE__")) {
+            return fail("not_found", "source পাওয়া যায়নি: $source")
+        }
+        if (!res.ok) return failure(res, if (move) "move_failed" else "copy_failed")
+        return success(
+            data = mapOf(
+                "source" to source,
+                "destination" to destination,
+                "moved" to move
+            ),
+            result = res
+        )
+    }
+
+    private fun installApk(args: Map<String, Any?>): Map<String, Any?> {
+        val path = safePath(args["path"] as? String) ?: return fail("bad_args", "অবৈধ APK পাথ")
+        if (!path.lowercase(Locale.ROOT).endsWith(".apk")) {
+            return fail("bad_args", "ফাইলটির এক্সটেনশন .apk হতে হবে")
+        }
+        val qp = shellQuote(path)
+        val cmd = "if [ -f $qp ]; then pm install -r -d -g $qp; " +
+            "else echo __JARVIS_APK_NOT_FOUND__; false; fi"
+        val res = RootBridge.run(cmd, 60000L)
+        if (res.stdout.contains("__JARVIS_APK_NOT_FOUND__")) {
+            return fail("not_found", "APK ফাইল পাওয়া যায়নি: $path")
+        }
+        val output = res.stdout
+        if (!res.ok || !output.contains("Success", ignoreCase = true)) {
+            return failure(res, "install_failed")
+        }
+        return success(
+            data = mapOf("path" to path, "installed" to true, "output" to output.trim()),
+            result = res
+        )
+    }
+
+    private fun uninstallPackage(args: Map<String, Any?>): Map<String, Any?> {
+        val pkg = (args["package"] as? String)?.trim().orEmpty()
+        if (!isValidPackage(pkg)) return fail("bad_args", "প্যাকেজ নাম অবৈধ")
+        val keepData = args["keepData"] == true
+        val cmd = if (keepData) "pm uninstall -k $pkg" else "pm uninstall $pkg"
+        val res = RootBridge.run(cmd, 30000L)
+        val output = res.stdout
+        if (!res.ok || output.contains("Failure", ignoreCase = true) ||
+            !output.contains("Success", ignoreCase = true)
+        ) {
+            return failure(res, "uninstall_failed")
+        }
+        return success(
+            data = mapOf(
+                "package" to pkg,
+                "uninstalled" to true,
+                "keptData" to keepData,
+                "output" to output.trim()
+            ),
+            result = res
+        )
+    }
+
+    private fun listPackages(args: Map<String, Any?>): Map<String, Any?> {
+        val thirdPartyOnly = args["thirdPartyOnly"] != false
+        val cmd = if (thirdPartyOnly) "pm list packages -3 -f" else "pm list packages -f"
+        val res = RootBridge.run(cmd, 15000L)
+        if (!res.ok) return failure(res, "list_packages_failed")
+        val packages = res.stdout.lineSequence()
+            .mapNotNull { line ->
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("package:")) return@mapNotNull null
+                val body = trimmed.removePrefix("package:")
+                val sep = body.lastIndexOf('=')
+                if (sep <= 0 || sep >= body.length - 1) {
+                    mapOf("package" to body, "apkPath" to "")
+                } else {
+                    mapOf(
+                        "package" to body.substring(sep + 1),
+                        "apkPath" to body.substring(0, sep)
+                    )
+                }
+            }
+            .distinctBy { it["package"] }
+            .sortedBy { (it["package"] ?: "").toString().lowercase(Locale.ROOT) }
+            .toList()
+        return success(
+            data = mapOf(
+                "thirdPartyOnly" to thirdPartyOnly,
+                "packages" to packages,
+                "count" to packages.size
+            ),
+            result = res
+        )
+    }
+
+    private fun foregroundApp(): Map<String, Any?> {
+        val cmd = "(dumpsys activity activities 2>/dev/null | " +
+            "grep -E 'mResumedActivity|topResumedActivity' | head -n 4; " +
+            "dumpsys window windows 2>/dev/null | " +
+            "grep -E 'mCurrentFocus|mFocusedApp' | head -n 4) || true"
+        val res = RootBridge.run(cmd, 10000L)
+        val output = res.stdout
+        val pkgRegex = Regex("([A-Za-z][A-Za-z0-9_]*\\.[A-Za-z0-9_.]+)/")
+        val packages = pkgRegex.findAll(output)
+            .map { it.groupValues[1] }
+            .filter { it != "com.android.systemui" }
+            .distinct()
+            .toList()
+        val packageName = packages.firstOrNull().orEmpty()
+        return success(
+            data = mapOf(
+                "package" to packageName,
+                "candidates" to packages,
+                "raw" to output.trim()
+            ),
+            result = res
+        )
+    }
+
+    private fun storageRoots(): Map<String, Any?> {
+        val res = RootBridge.run(
+            "ls -d /storage/emulated/0 /sdcard /storage/* 2>/dev/null | sort -u",
+            10000L
+        )
+        if (!res.ok) return failure(res, "storage_roots_failed")
+        val paths = res.stdout.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+        return success(data = mapOf("paths" to paths), result = res)
+    }
+
+    private fun parseStatEntries(stdout: String): List<Map<String, Any>> {
+        val out = mutableListOf<Map<String, Any>>()
+        for (line in stdout.lineSequence()) {
+            if (line.isBlank()) continue
+            val parts = line.split("|", limit = 4)
+            if (parts.size < 4) continue
+            val type = parts[0].trim()
+            val size = parts[1].trim().toLongOrNull() ?: 0L
+            val modifiedSeconds = parts[2].trim().toLongOrNull() ?: 0L
+            val path = parts[3].trim()
+            if (path.isEmpty()) continue
+            val isDir = type.contains("directory", ignoreCase = true)
+            val entryType = when {
+                isDir -> "directory"
+                type.contains("symbolic", ignoreCase = true) -> "symlink"
+                else -> "file"
+            }
+            out.add(
+                mapOf(
+                    "name" to path.substringAfterLast('/'),
+                    "path" to path,
+                    "type" to entryType,
+                    "isDirectory" to isDir,
+                    "size" to size,
+                    "modified" to modifiedSeconds * 1000L
+                )
+            )
+        }
+        out.sortWith { a, b ->
+            val ad = if (a["isDirectory"] == true) 0 else 1
+            val bd = if (b["isDirectory"] == true) 0 else 1
+            if (ad != bd) ad.compareTo(bd) else {
+                (a["name"] as? String ?: "").lowercase(Locale.ROOT)
+                    .compareTo((b["name"] as? String ?: "").lowercase(Locale.ROOT))
+            }
+        }
+        return out
+    }
+
+    private fun safePath(raw: String?): String? {
+        val path = raw?.trim().orEmpty()
+        if (path.isEmpty() || path.length > 1024) return null
+        if (!path.startsWith("/")) return null
+        if (path.contains('\n') || path.contains('\r') || path.contains('\u0000')) return null
+        return path
+    }
+
+    private fun shellQuote(value: String): String =
+        "'" + value.replace("'", "'\\''") + "'"
+
+    private fun isProtectedPath(path: String): Boolean {
+        val normalized = path.trimEnd('/').ifEmpty { "/" }
+        return normalized in setOf(
+            "/", "/system", "/system_root", "/data", "/data/data",
+            "/sdcard", "/storage", "/storage/emulated",
+            "/storage/emulated/0", "/vendor", "/proc", "/sys", "/dev"
+        )
     }
 
     // ------------------------------------------------------------------

@@ -268,7 +268,7 @@ class WorkflowService extends ChangeNotifier {
     // 3. Torch
     if (workflow.torch != null) {
       try {
-        await ScreenAutomationService.instance.isRootReady();
+        await ScreenAutomationService.instance.isAutomationReady();
       } catch (_) {}
     }
 

@@ -397,7 +397,7 @@ Output ONLY a JSON array of strings:
   /// Vision: Analyzes current screen UI hierarchy and captures screenshot to explain what is visible.
   Future<String> analyzeCurrentScreen({String? userQuestion}) async {
     final automation = ScreenAutomationService.instance;
-    final isOnline = await automation.isRootReady();
+    final isOnline = await automation.isAutomationReady();
     if (!isOnline) {
       return AppText.t(
         'স্ক্রিন কন্ট্রোলের জন্য রুট অ্যাক্সেস প্রয়োজন। সেটিংস থেকে রুট অনুমতি দিন, তারপর আবার চেষ্টা করুন।',

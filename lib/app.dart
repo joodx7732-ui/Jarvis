@@ -14,12 +14,13 @@ import 'services/floating_copilot_service.dart';
 import 'services/gemini_live_voice_service.dart';
 import 'services/jarvis_service.dart';
 import 'services/root_service.dart';
+import 'services/screen_automation_service.dart';
 import 'services/settings_service.dart';
 import 'services/system_control_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/arc_reactor_charging_dialog.dart';
 
-/// Root application widget with root gate, theme, language and onboarding routing.
+/// Root application widget with automation-access gate (accessibility or root), theme, language and onboarding routing.
 class PrivateAgentApp extends StatefulWidget {
   const PrivateAgentApp({super.key});
 
@@ -77,9 +78,14 @@ class _PrivateAgentAppState extends State<PrivateAgentApp>
     if (initial && mounted) setState(() => _checkingRoot = true);
 
     final wasReady = _rootReady;
-    final ok = request
-        ? await _root.requestRoot()
-        : await _root.isRootAvailable(force: true);
+    final automation = ScreenAutomationService.instance;
+    final rootFuture = request
+        ? _root.requestRoot()
+        : _root.isRootAvailable(force: true);
+    final rootOk = await rootFuture;
+    final accessibilityOk = await automation.isAccessibilityEnabled() ||
+        await automation.isAccessibilityConnected();
+    final ok = rootOk || accessibilityOk;
 
     if (!mounted) return;
     _rootCheckInFlight = false;
@@ -100,10 +106,10 @@ class _PrivateAgentAppState extends State<PrivateAgentApp>
       await AppBootstrap.shutdownForRootLoss();
       _rootLost = true;
       await SystemControlService.instance.notify(
-        AppText.t('রুট অ্যাক্সেস বন্ধ', 'Root access lost'),
+        AppText.t('অটোমেশন অ্যাক্সেস বন্ধ', 'Automation access lost'),
         AppText.t(
-          'নিরাপত্তার কারণে JARVIS বন্ধ করা হয়েছে। অনুমতি দিয়ে অ্যাপে ফিরে আসুন।',
-          'JARVIS was stopped for safety. Grant root again and return to the app.',
+          'অ্যাক্সেসিবিলিটি সার্ভিস ও রুট — দুটোই বন্ধ। নিরাপত্তার কারণে JARVIS থামানো হয়েছে। যেকোনো একটি চালু করে ফিরে আসুন।',
+          'Both accessibility service and root are unavailable. JARVIS was stopped. Enable either one and return to the app.',
         ),
       );
     }

@@ -26,6 +26,7 @@ import 'charging_telemetry_service.dart';
 import 'code_black_service.dart';
 import 'commute_traffic_service.dart';
 import 'conversational_memory_service.dart';
+import 'device_control_service.dart';
 import 'email_triage_service.dart';
 import 'finance_tracking_service.dart';
 import 'floating_copilot_service.dart';
@@ -1816,6 +1817,510 @@ class JarvisService extends ChangeNotifier {
       return;
     }
 
+    // 3e-6b. Direct hybrid device control: accessibility/root screen actions,
+    // file manager, APK lifecycle, SMS/notification replies and app context.
+    final device = DeviceControlService.instance;
+
+    if (lower == 'automation status' ||
+        lower == 'control status' ||
+        lower == 'accessibility status' ||
+        lower.contains('enable accessibility') ||
+        lower.contains('turn on accessibility')) {
+      if (lower.contains('enable') || lower.contains('turn on')) {
+        await _automation.openAccessibilitySettings();
+        await _finishDirectCommand(
+          'Accessibility settings opened, sir. Enable JARVIS Screen Control there.',
+          'ACCESSIBILITY SETTINGS',
+        );
+        return;
+      }
+      final rootReady = await _automation.isRootReady();
+      final accConnected = await _automation.isAccessibilityConnected();
+      final accEnabled = await _automation.isAccessibilityEnabled();
+      final accState = accConnected
+          ? 'connected'
+          : (accEnabled ? 'enabled but not connected' : 'off');
+      await _finishDirectCommand(
+        'Screen automation: accessibility $accState; root ${rootReady ? 'active' : 'unavailable'}, sir.',
+        'AUTOMATION STATUS',
+      );
+      return;
+    }
+
+    final coordinateTap = RegExp(
+      r'^(?:tap|click|touch)\s+(?:at\s+)?(\d+)\s*[, ]+\s*(\d+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (coordinateTap != null) {
+      final x = int.tryParse(coordinateTap.group(1) ?? '') ?? 0;
+      final y = int.tryParse(coordinateTap.group(2) ?? '') ?? 0;
+      final ok = await _automation.clickAt(x, y);
+      await _finishDirectCommand(
+        ok
+            ? 'Tapped at $x, $y, sir.'
+            : 'I could not perform that tap, sir. Check screen-control access.',
+        ok ? 'SCREEN TAP COMPLETE' : 'SCREEN TAP FAILED',
+      );
+      return;
+    }
+
+    final swipeMatch = RegExp(
+      r'^swipe\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)(?:\s+(?:(?:in|over|duration)\s+)?(\d+)\s*ms?)?$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (swipeMatch != null) {
+      final ok = await _automation.swipe(
+        startX: int.tryParse(swipeMatch.group(1) ?? '') ?? 0,
+        startY: int.tryParse(swipeMatch.group(2) ?? '') ?? 0,
+        endX: int.tryParse(swipeMatch.group(3) ?? '') ?? 0,
+        endY: int.tryParse(swipeMatch.group(4) ?? '') ?? 0,
+        durationMs: int.tryParse(swipeMatch.group(5) ?? '') ?? 350,
+      );
+      await _finishDirectCommand(
+        ok ? 'Swipe executed, sir.' : 'The swipe did not register, sir.',
+        ok ? 'SCREEN SWIPE COMPLETE' : 'SCREEN SWIPE FAILED',
+      );
+      return;
+    }
+
+    if (RegExp(r'^scroll\s+(down|up|left|right)$', caseSensitive: false)
+        .hasMatch(trimmed)) {
+      final direction = trimmed.split(RegExp(r'\s+')).last.toLowerCase();
+      final ok = await _automation.scroll(direction);
+      await _finishDirectCommand(
+        ok ? 'Scrolled $direction, sir.' : 'Scroll failed, sir.',
+        ok ? 'SCREEN SCROLL COMPLETE' : 'SCREEN SCROLL FAILED',
+      );
+      return;
+    }
+
+    final keyMatch = RegExp(
+      r'^(?:press|key|hit)\s+(back|home|enter|recents?|notifications?|quick\s+settings|power\s+dialog|lock)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (keyMatch != null) {
+      final rawKey = keyMatch.group(1)!.toLowerCase().replaceAll(RegExp(r'\s+'), '_');
+      final key = rawKey == 'recent' ? 'recents' : rawKey;
+      final ok = await _automation.pressKey(key);
+      await _finishDirectCommand(
+        ok ? 'Pressed $key, sir.' : 'Key press failed, sir.',
+        ok ? 'KEY PRESS COMPLETE' : 'KEY PRESS FAILED',
+      );
+      return;
+    }
+
+    final typeMatch = RegExp(r'^type\s+(.+)$', caseSensitive: false)
+        .firstMatch(trimmed);
+    if (typeMatch != null) {
+      final text = _cleanCommandArg(typeMatch.group(1)!);
+      final ok = text.isNotEmpty && await _automation.typeText(text);
+      await _finishDirectCommand(
+        ok
+            ? 'Typed into the focused field, sir.'
+            : 'No focused input field was available, sir.',
+        ok ? 'TEXT INPUT COMPLETE' : 'TEXT INPUT FAILED',
+      );
+      return;
+    }
+
+    final clickLabelMatch = RegExp(
+      r'^(?:click|tap)\s+(?:on\s+)?(?:the\s+)?(?:button\s+)?(?:text\s+|label\s+)?["\x27]?(.+)["\x27]?$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (clickLabelMatch != null &&
+        !_looksLikeFilePath(clickLabelMatch.group(1)!)) {
+      final label = _cleanCommandArg(clickLabelMatch.group(1)!);
+      final nodes = await _automation.dumpScreen();
+      final ok = label.isNotEmpty &&
+          await _automation.clickText(label, nodes: nodes);
+      await _finishDirectCommand(
+        ok
+            ? 'Tapped "$label" on screen, sir.'
+            : 'I could not find "$label" on the current screen, sir.',
+        ok ? 'SCREEN ELEMENT TAPPED' : 'SCREEN ELEMENT NOT FOUND',
+      );
+      return;
+    }
+
+    if (lower == 'screenshot' ||
+        lower == 'take screenshot' ||
+        lower == 'capture screen' ||
+        lower.contains('take a screenshot')) {
+      final shot = await _automation.takeScreenshotBase64();
+      await _finishDirectCommand(
+        shot != null
+            ? 'Screenshot captured, sir.'
+            : 'Screenshot failed, sir. Check accessibility or root access.',
+        shot != null ? 'SCREENSHOT SECURED' : 'SCREENSHOT FAILED',
+      );
+      return;
+    }
+
+    final isFileList = lower.startsWith('list files') ||
+        lower.startsWith('show files') ||
+        lower.startsWith('show me files') ||
+        lower.contains('files in ') ||
+        lower.startsWith('what is in ') ||
+        lower.startsWith("what's in ");
+    if (isFileList) {
+      String path = 'Download';
+      final m = RegExp(
+        r'(?:in|at|from|inside|of)\s+(?:the\s+)?(.+)$',
+        caseSensitive: false,
+      ).firstMatch(trimmed);
+      if (m != null) path = _cleanCommandArg(m.group(1)!);
+      final entries = await device.listFiles(path, limit: 30);
+      final body = entries.take(12).map((e) {
+        final mark = e.isDirectory ? '/' : '';
+        return '${e.name}$mark (${e.formattedSize})';
+      }).join(', ');
+      await _finishDirectCommand(
+        entries.isEmpty
+            ? 'I found no readable items in ${device.normalizePath(path)}, sir. ${device.lastError ?? ''}'.trim()
+            : '${entries.length} item(s) in ${device.normalizePath(path)}: $body, sir.',
+        'STORAGE INDEXED',
+      );
+      return;
+    }
+
+    final fileSearchMatch = RegExp(
+      r'^(?:find|search\s+for|search|locate|where\s+is(?:\s+file)?|where\s+are)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (fileSearchMatch != null &&
+        !lower.contains('app') &&
+        !lower.contains('online') &&
+        !lower.contains('contact')) {
+      final query = _cleanCommandArg(fileSearchMatch.group(1)!);
+      final entries = await device.searchFiles(query, limit: 30);
+      final body = entries
+          .take(10)
+          .map((e) => e.path.replaceFirst(DeviceControlService.internalStorage, 'Internal storage'))
+          .join(', ');
+      await _finishDirectCommand(
+        entries.isEmpty
+            ? 'No files matching "$query" were found, sir.'
+            : 'Found ${entries.length} match(es) for "$query": $body, sir.',
+        'FILE SEARCH COMPLETE',
+      );
+      return;
+    }
+
+    final readFileMatch = RegExp(
+      r'^(?:read|open|show|cat)\s+(?:the\s+)?(?:file\s+)?(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (readFileMatch != null &&
+        (lower.contains('file') ||
+            _looksLikeFilePath(readFileMatch.group(1)!))) {
+      final path = _cleanCommandArg(readFileMatch.group(1)!);
+      final res = await device.readFile(path);
+      if (res['success'] != true) {
+        await _finishDirectCommand(
+          'I could not read ${device.normalizePath(path)}, sir. ${res['message'] ?? device.lastError ?? ''}'.trim(),
+          'FILE READ FAILED',
+        );
+        return;
+      }
+      final text = (res['text'] ?? '').toString();
+      final size = (res['size'] as num?)?.toInt() ?? 0;
+      final reply = text.isNotEmpty
+          ? 'File ${device.normalizePath(path)} contains: ${_speechExcerpt(text)}, sir.'
+          : '${device.normalizePath(path)} is a ${res['isText'] == true ? 'text' : 'binary'} file of $size bytes, sir.';
+      await _finishDirectCommand(reply, 'FILE READ COMPLETE');
+      return;
+    }
+
+    String? writePath;
+    String? writeContent;
+    String? replaceOld;
+    String? replaceNew;
+    bool appendWrite = false;
+
+    var m = RegExp(
+      r'^(?:write|save|append)\s+(.+?)\s+(?:to|into)\s+(?:the\s+)?(?:file\s+)?(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (m != null) {
+      writeContent = _cleanCommandArg(m.group(1)!);
+      writePath = _cleanCommandArg(m.group(2)!);
+      appendWrite = lower.startsWith('append');
+    }
+    m = RegExp(
+      r'^(?:write|save)\s+(?:to\s+)?(?:the\s+)?file\s+(.+?)\s*[:=]\s*(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (m != null) {
+      writePath = _cleanCommandArg(m.group(1)!);
+      writeContent = _cleanCommandArg(m.group(2)!);
+    }
+    m = RegExp(
+      r'^(?:write|create|make)\s+(?:a\s+)?(?:text\s+)?file\s+(.+?)\s+(?:with|saying|containing)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (m != null) {
+      writePath = _cleanCommandArg(m.group(1)!);
+      writeContent = _cleanCommandArg(m.group(2)!);
+    }
+    m = RegExp(
+      r'^edit\s+(?:the\s+)?(?:file\s+)?(.+?)\s+replace\s+(.+?)\s+with\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (m != null) {
+      writePath = _cleanCommandArg(m.group(1)!);
+      replaceOld = _cleanCommandArg(m.group(2)!);
+      replaceNew = _cleanCommandArg(m.group(3)!);
+    }
+
+    if (writePath != null && (writeContent != null || replaceOld != null)) {
+      var content = writeContent ?? '';
+      if (replaceOld != null && replaceNew != null) {
+        final existing = await device.readFile(writePath);
+        if (existing['success'] != true) {
+          await _finishDirectCommand(
+            'I could not read ${device.normalizePath(writePath)} for editing, sir.',
+            'FILE EDIT FAILED',
+          );
+          return;
+        }
+        content = (existing['text'] ?? '').toString();
+        if (!content.contains(replaceOld)) {
+          await _finishDirectCommand(
+            'The text "$replaceOld" was not found in ${device.normalizePath(writePath)}, sir.',
+            'FILE EDIT NO MATCH',
+          );
+          return;
+        }
+        content = content.replaceAll(replaceOld, replaceNew);
+      }
+      final ok = await device.writeFile(
+        writePath,
+        content: content,
+        append: appendWrite,
+      );
+      await _finishDirectCommand(
+        ok
+            ? 'Updated ${device.normalizePath(writePath)}, sir.'
+            : 'I could not write ${device.normalizePath(writePath)}. ${device.lastError ?? ''}'.trim(),
+        ok ? 'FILE WRITE COMPLETE' : 'FILE WRITE FAILED',
+      );
+      return;
+    }
+
+    final deleteMatch = RegExp(
+      r'^(?:delete|remove)\s+(?:the\s+)?(?:file|folder|directory)?\s*(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (deleteMatch != null &&
+        (lower.contains('file') ||
+            lower.contains('folder') ||
+            lower.contains('directory') ||
+            _looksLikeFilePath(deleteMatch.group(1)!))) {
+      final path = _cleanCommandArg(deleteMatch.group(1)!);
+      final recursive = lower.contains('folder') ||
+          lower.contains('directory') ||
+          lower.contains('recursive');
+      final ok = await device.deleteFile(path, recursive: recursive);
+      await _finishDirectCommand(
+        ok
+            ? 'Deleted ${device.normalizePath(path)}, sir.'
+            : 'I could not delete ${device.normalizePath(path)}. ${device.lastError ?? ''}'.trim(),
+        ok ? 'FILE DELETED' : 'FILE DELETE FAILED',
+      );
+      return;
+    }
+
+    final makeDirMatch = RegExp(
+      r'^(?:create|make|mkdir)\s+(?:a\s+)?(?:folder|directory)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (makeDirMatch != null) {
+      final path = _cleanCommandArg(makeDirMatch.group(1)!);
+      final ok = await device.makeDir(path);
+      await _finishDirectCommand(
+        ok
+            ? 'Created ${device.normalizePath(path)}, sir.'
+            : 'Folder creation failed. ${device.lastError ?? ''}'.trim(),
+        ok ? 'FOLDER CREATED' : 'FOLDER CREATE FAILED',
+      );
+      return;
+    }
+
+    final moveMatch = RegExp(
+      r'^(copy|move|rename)\s+(.+?)\s+to\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (moveMatch != null &&
+        (_looksLikeFilePath(moveMatch.group(2) ?? '') ||
+            _looksLikeFilePath(moveMatch.group(3) ?? ''))) {
+      final source = _cleanCommandArg(moveMatch.group(2)!);
+      final destination = _cleanCommandArg(moveMatch.group(3)!);
+      final isMove = moveMatch.group(1)!.toLowerCase() != 'copy';
+      final ok = isMove
+          ? await device.movePath(source, destination)
+          : await device.copyPath(source, destination);
+      await _finishDirectCommand(
+        ok
+            ? '${isMove ? 'Moved' : 'Copied'} ${device.normalizePath(source)} to ${device.normalizePath(destination)}, sir.'
+            : 'That ${isMove ? 'move' : 'copy'} failed. ${device.lastError ?? ''}'.trim(),
+        ok ? 'PATH TRANSFER COMPLETE' : 'PATH TRANSFER FAILED',
+      );
+      return;
+    }
+
+    final apkMatch = RegExp(
+      r'^install\s+(?:an?\s+)?apk\s+(?:from\s+|file\s+)?(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed) ??
+        RegExp(
+          r'^install\s+(.+?\.apk)$',
+          caseSensitive: false,
+        ).firstMatch(trimmed);
+    if (apkMatch != null) {
+      final path = _cleanCommandArg(apkMatch.group(1)!);
+      final ok = await device.installApk(path);
+      await _finishDirectCommand(
+        ok
+            ? 'Installed the APK from ${device.normalizePath(path)}, sir.'
+            : 'APK installation failed. ${device.lastError ?? ''}'.trim(),
+        ok ? 'APK INSTALLED' : 'APK INSTALL FAILED',
+      );
+      return;
+    }
+    if (lower == 'install apk' || lower == 'install apk file') {
+      await _finishDirectCommand(
+        'Give me the APK path, sir — for example, install apk Download/app.apk.',
+        'APK PATH REQUIRED',
+      );
+      return;
+    }
+
+    final uninstallMatch = RegExp(
+      r'^(?:uninstall|remove\s+app|delete\s+app)\s+(?:the\s+)?(?:app\s+|application\s+|package\s+)?(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (uninstallMatch != null) {
+      final query = _cleanCommandArg(uninstallMatch.group(1)!);
+      final app = await device.resolveInstalledApp(query);
+      if (app == null || app.packageName.isEmpty) {
+        await _finishDirectCommand(
+          'I could not find an installed app matching "$query", sir.',
+          'APP NOT FOUND',
+        );
+        return;
+      }
+      final ok = await device.uninstallPackage(app.packageName);
+      await _finishDirectCommand(
+        ok
+            ? 'Uninstalled ${app.label.isNotEmpty ? app.label : app.packageName}, sir.'
+            : 'Uninstall failed for ${app.packageName}. ${device.lastError ?? ''}'.trim(),
+        ok ? 'APP UNINSTALLED' : 'APP UNINSTALL FAILED',
+      );
+      return;
+    }
+
+    final smsMatch = RegExp(
+      r'^(?:send\s+(?:an?\s+)?(?:sms|text|message)\s+to|text|message)\s+(.+?)\s*(?::|,\s*saying\s+|\s+saying\s+|\s+with\s+body\s+|\s+with\s+message\s+|\s+message\s+|\s+text\s+)\s*(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (smsMatch != null) {
+      final address = await _smsAddressFor(smsMatch.group(1)!);
+      final body = _cleanCommandArg(smsMatch.group(2)!);
+      final res = await device.sendSms(address: address, body: body);
+      await _finishDirectCommand(
+        res['success'] == true
+            ? 'SMS sent to $address, sir.'
+            : 'SMS failed. ${res['message'] ?? ''}'.trim(),
+        res['success'] == true ? 'SMS SENT' : 'SMS FAILED',
+      );
+      return;
+    }
+
+    final replyLastSmsMatch = RegExp(
+      r'^reply\s+(?:to\s+)?(?:the\s+)?last\s+(?:sms|message|text)\s*[:,\-]?\s*(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed) ??
+        RegExp(
+          r'^reply\s+(.+?)\s+to\s+(?:the\s+)?last\s+(?:sms|message|text)$',
+          caseSensitive: false,
+        ).firstMatch(trimmed);
+    if (replyLastSmsMatch != null) {
+      final body = _cleanCommandArg(replyLastSmsMatch.group(1)!);
+      final res = await device.replyToLastSms(body);
+      await _finishDirectCommand(
+        res['success'] == true
+            ? 'Replied to the last SMS, sir.'
+            : 'I could not reply to the last SMS. ${res['message'] ?? ''}'.trim(),
+        res['success'] == true ? 'SMS REPLY SENT' : 'SMS REPLY FAILED',
+      );
+      return;
+    }
+
+    final replyNotificationMatch = RegExp(
+      r'^reply\s+(?:to\s+notification|notification)\s*[:,\-]?\s*(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed) ??
+        RegExp(
+          r'^reply\s+(?:to|on|in)\s+(.+?)\s*[:,\-]\s*(.+)$',
+          caseSensitive: false,
+        ).firstMatch(trimmed);
+    if (replyNotificationMatch != null) {
+      final String body;
+      final String? hint;
+      if (replyNotificationMatch.groupCount >= 2) {
+        body = _cleanCommandArg(replyNotificationMatch.group(2)!);
+        hint = _cleanCommandArg(replyNotificationMatch.group(1)!);
+      } else {
+        body = _cleanCommandArg(replyNotificationMatch.group(1)!);
+        hint = null;
+      }
+      final res = await device.replyNotification(body, packageHint: hint);
+      await _finishDirectCommand(
+        res['success'] == true
+            ? 'Reply sent, sir.'
+            : 'No reply-capable notification was found. ${res['message'] ?? ''}'.trim(),
+        res['success'] == true ? 'NOTIFICATION REPLY SENT' : 'REPLY FAILED',
+      );
+      return;
+    }
+
+    if (lower == 'read messages' ||
+        lower == 'read sms' ||
+        lower == 'show messages' ||
+        lower.contains('last messages') ||
+        lower.contains('recent messages')) {
+      final messages = await device.recentSms(limit: 8);
+      if (messages.isEmpty) {
+        await _finishDirectCommand('No SMS messages were found, sir.', 'SMS INBOX EMPTY');
+      } else {
+        final body = messages.take(5).map((msg) {
+          final sender = (msg['sender'] ?? msg['address'] ?? 'unknown').toString();
+          final text = (msg['body'] ?? msg['text'] ?? '').toString();
+          return '$sender: ${_speechExcerpt(text, 90)}';
+        }).join(' | ');
+        await _finishDirectCommand(
+          'Recent messages: $body, sir.',
+          'SMS INBOX READ',
+        );
+      }
+      return;
+    }
+
+    if (lower == 'where am i' ||
+        lower == 'what app is open' ||
+        lower.contains('current app') ||
+        lower.contains('which app am i in')) {
+      final app = await device.foregroundApp();
+      final label = (app['label'] ?? app['package'] ?? '').toString();
+      await _finishDirectCommand(
+        label.isNotEmpty
+            ? 'You are in $label, sir.'
+            : 'I could not identify the foreground app, sir.',
+        label.isNotEmpty ? 'FOREGROUND APP LOCATED' : 'FOREGROUND APP UNKNOWN',
+      );
+      return;
+    }
+
     // 3e-7. Superpower: Direct Phone Storage File CRUD (No UI Taps / No Settings)
     final isStorageList = lower.contains('list files') || lower.contains('files in download');
     final isStorageCreate = (lower.contains('create') || lower.contains('write') || lower.contains('make')) &&
@@ -3164,6 +3669,55 @@ Mastering the boundless road.
 
     // Follow-up hands-free continuous listening
     await _startFollowUpListening();
+  }
+
+  // ------------------------------------------------------------------
+  // Direct device command helpers
+  // ------------------------------------------------------------------
+
+  static String _cleanCommandArg(String value) {
+    var v = value.trim().replaceAll(RegExp(r'^["\x27`]+|["\x27`]+$'), '').trim();
+    v = v.replaceFirst(
+      RegExp(r'^(?:the|my|a|an)\s+', caseSensitive: false),
+      '',
+    );
+    return v.trim();
+  }
+
+  static bool _looksLikeFilePath(String value) {
+    final v = _cleanCommandArg(value).toLowerCase();
+    if (v.isEmpty) return false;
+    if (v.startsWith('/') || v.startsWith('~/') || v.contains('/')) return true;
+    return RegExp(r'\.[a-z0-9]{1,6}$').hasMatch(v);
+  }
+
+  static String _speechExcerpt(String text, [int max = 1200]) {
+    final clean = text.trim();
+    if (clean.length <= max) return clean;
+    return '${clean.substring(0, max)}\n… ${clean.length - max} more characters remain.';
+  }
+
+  Future<void> _finishDirectCommand(String reply, String status) async {
+    _lastJarvisSpeech = reply;
+    _phase = JarvisPhase.speaking;
+    _statusMessage = status;
+    notifyListeners();
+    await _voice.speak(reply);
+    await _startFollowUpListening();
+  }
+
+  Future<String> _smsAddressFor(String target) async {
+    final clean = _cleanCommandArg(target);
+    if (RegExp(r'^\+?[0-9][0-9\s\-()]{6,}$').hasMatch(clean)) return clean;
+    try {
+      final contacts = await _system.searchContacts(clean);
+      for (final c in contacts) {
+        if (c.phone != null && c.phone!.trim().isNotEmpty) {
+          return c.phone!.trim();
+        }
+      }
+    } catch (_) {}
+    return clean;
   }
 
   Future<void> _handleSystemCommand(String cmd, String spoken) async {

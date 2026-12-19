@@ -403,7 +403,7 @@ class JarvisToolsService {
     final battery = await getBatteryStatus();
     final volume = await SystemControlService.instance.getVolume();
     final brightness = await SystemControlService.instance.getBrightness();
-    final serviceOn = await ScreenAutomationService.instance.isRootReady();
+    final serviceOn = await ScreenAutomationService.instance.isAutomationReady();
 
     final battLevel = battery['level'] as int;
     final isCharging = battery['isCharging'] as bool;

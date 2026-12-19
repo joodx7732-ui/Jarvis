@@ -47,6 +47,20 @@ class RootResult {
     if (error == 'unknown_action') {
       return AppText.t('এই অ্যাকশন অনুমোদিত নয়।', 'This action is not allowed.');
     }
+    if (error == 'not_found') {
+      return AppText.t('ফাইল বা পাথ পাওয়া যায়নি।', 'File or path not found.');
+    }
+    if (error == 'file_too_large') {
+      return AppText.t('ফাইলটি খুব বড়।', 'The file is too large.');
+    }
+    if (error == 'protected_path') {
+      return AppText.t('এই সিস্টেম পাথ পরিবর্তন করা যাবে না।',
+          'This system path cannot be changed.');
+    }
+    if (error == 'install_failed' || error == 'uninstall_failed') {
+      return AppText.t('APK/অ্যাপ অপারেশন ব্যর্থ হয়েছে: $stderr',
+          'APK/app operation failed: $stderr');
+    }
     if (error == 'bad_args') {
       return AppText.t('অ্যাকশনের Arguments সঠিক নয়: $stderr',
           'Invalid action arguments: $stderr');

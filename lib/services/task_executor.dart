@@ -13,6 +13,7 @@ import '../models/task_step.dart';
 import 'ai_service.dart';
 import 'app_launcher_service.dart';
 import 'app_localization.dart';
+import 'device_control_service.dart';
 import 'recovery_engine.dart';
 import 'screen_automation_service.dart';
 import 'settings_service.dart';
@@ -24,7 +25,7 @@ enum ExecutorState { idle, running, paused }
 
 /// The heart of PrivateAgent: the observe -> think -> act feedback loop.
 ///
-/// 1. Verifies root access is available.
+/// 1. Verifies accessibility or root screen-control access is available.
 /// 2. Tries skill-memory replay (macro) before spending LLM tokens.
 /// 3. Otherwise loops: dump screen -> ask LLM for one JSON action ->
 ///    execute -> repeat, with step caps, repeat-action detection and a
@@ -42,6 +43,7 @@ class TaskExecutor extends ChangeNotifier {
   final AppLauncherService _apps = AppLauncherService.instance;
   final SkillMemoryService _skills = SkillMemoryService.instance;
   final RecoveryEngine _recovery = RecoveryEngine();
+  final DeviceControlService _device = DeviceControlService.instance;
 
   final List<ChatMessage> logs = [];
   final List<TaskHistoryEntry> historyEntries = [];
@@ -294,12 +296,13 @@ class TaskExecutor extends ChangeNotifier {
 
     TaskStatus status = TaskStatus.failed;
     try {
-      // 1. Root gate (screen control runs through root, not Accessibility).
-      if (!await _automation.isRootReady()) {
+      // 1. Automation gate: accessibility service or root fallback.
+      if (!await _automation.isAutomationReady()) {
         _log(
           ChatMessage.error(
-            AppText.t('রুট অ্যাক্সেস নেই। ডিভাইসে রুট চালু করে আবার চেষ্টা করুন।',
-                'No root access. Enable root on the device and try again.'),
+            AppText.t(
+                'স্ক্রিন কন্ট্রোলের অ্যাক্সেস নেই। অ্যাক্সেসিবিলিটি সার্ভিস চালু করুন বা রুট (su) অনুমতি দিন।',
+                'No screen-control access. Enable the accessibility service or grant root (su).'),
           ),
         );
         return status;
@@ -519,6 +522,92 @@ class TaskExecutor extends ChangeNotifier {
           }
           _log(ChatMessage.system('Launched $launched.'));
           return true;
+        case TaskStep.actionInstallApk:
+          final path = step.stringParam('path') ?? '';
+          if (path.isEmpty) return false;
+          final ok = await _device.installApk(path);
+          _log(ChatMessage.system(
+              ok ? 'Installed APK: $path' : 'APK install failed: ${_device.lastError ?? path}'));
+          return ok;
+        case TaskStep.actionUninstallApp:
+          final query = step.stringParam('app') ?? step.stringParam('package') ?? '';
+          if (query.isEmpty) return false;
+          final app = await _device.resolveInstalledApp(query);
+          if (app == null || app.packageName.isEmpty) return false;
+          final ok = await _device.uninstallPackage(app.packageName);
+          _log(ChatMessage.system(
+              ok ? 'Uninstalled ${app.packageName}' : 'Uninstall failed: ${_device.lastError ?? ''}'));
+          return ok;
+        case TaskStep.actionListFiles:
+          final path = step.stringParam('path') ?? 'Download';
+          final entries = await _device.listFiles(path);
+          _log(ChatMessage.system(
+              entries.isEmpty
+                  ? 'No files in $path'
+                  : 'Files in $path: ${entries.take(12).map((e) => e.name).join(', ')}'));
+          return entries.isNotEmpty || _device.lastError == null;
+        case TaskStep.actionSearchFiles:
+          final query = step.stringParam('query') ?? '';
+          if (query.isEmpty) return false;
+          final entries = await _device.searchFiles(query);
+          _log(ChatMessage.system(
+              'File search "$query": ${entries.take(10).map((e) => e.path).join(', ')}'));
+          return entries.isNotEmpty;
+        case TaskStep.actionReadFile:
+          final path = step.stringParam('path') ?? '';
+          if (path.isEmpty) return false;
+          final res = await _device.readFile(path);
+          final text = (res['text'] ?? res['base64'] ?? '').toString();
+          _log(ChatMessage.system(
+              text.isNotEmpty
+                  ? 'Read $path: ${text.length > 1200 ? text.substring(0, 1200) : text}'
+                  : 'Read $path (${res['size'] ?? 0} bytes)'));
+          return res['success'] == true;
+        case TaskStep.actionWriteFile:
+          final path = step.stringParam('path') ?? '';
+          final content = step.stringParam('content') ?? '';
+          if (path.isEmpty) return false;
+          final ok = await _device.writeFile(path, content: content, append: step.params['append'] == true);
+          _log(ChatMessage.system(
+              ok ? 'Wrote $path' : 'Write failed: ${_device.lastError ?? path}'));
+          return ok;
+        case TaskStep.actionSendSms:
+          var address = step.stringParam('address') ?? '';
+          final body = step.stringParam('body') ?? '';
+          if (address.isEmpty || body.isEmpty) return false;
+          if (!RegExp(r'^\+?[0-9][0-9\s\-()]{6,}$').hasMatch(address)) {
+            final contacts = await SystemControlService.instance.searchContacts(address);
+            for (final c in contacts) {
+              if (c.phone != null && c.phone!.trim().isNotEmpty) {
+                address = c.phone!.trim();
+                break;
+              }
+            }
+          }
+          final res = await _device.sendSms(address: address, body: body);
+          _log(ChatMessage.system(
+              res['success'] == true
+                  ? 'SMS sent to $address'
+                  : 'SMS failed: ${res['message'] ?? ''}'));
+          return res['success'] == true;
+        case TaskStep.actionReplyMessage:
+          final text = step.stringParam('text') ?? '';
+          if (text.isEmpty) return false;
+          final hint = step.stringParam('package') ?? step.stringParam('target');
+          final res = hint != null && hint.isNotEmpty
+              ? await _device.replyNotification(text, packageHint: hint)
+              : await _device.replyToLastSms(text);
+          _log(ChatMessage.system(
+              res['success'] == true
+                  ? 'Reply sent'
+                  : 'Reply failed: ${res['message'] ?? ''}'));
+          return res['success'] == true;
+        case TaskStep.actionForegroundApp:
+          final app = await _device.foregroundApp();
+          final label = (app['label'] ?? app['package'] ?? '').toString();
+          _log(ChatMessage.system(
+              label.isNotEmpty ? 'Foreground app: $label' : 'Foreground app unknown'));
+          return label.isNotEmpty;
         case TaskStep.actionWait:
           final ms = (step.intParam('ms') ?? 1500).clamp(100, 10000);
           await Future.delayed(Duration(milliseconds: ms));

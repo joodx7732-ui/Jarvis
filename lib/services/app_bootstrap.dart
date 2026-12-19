@@ -15,7 +15,7 @@ import 'task_executor.dart';
 import 'telegram_service.dart';
 import 'todo_service.dart';
 
-/// Initializes the core agent stack only after root access is verified.
+/// Initializes the core agent stack once accessibility or root access is verified.
 class AppBootstrap {
   AppBootstrap._();
 
@@ -76,12 +76,12 @@ class AppBootstrap {
               )
             : AppText.t('নিষ্ক্রিয়', 'Idle');
         final serviceOn =
-            await ScreenAutomationService.instance.isRootReady();
+            await ScreenAutomationService.instance.isAutomationReady();
         await telegram.sendMessage(
           chatId,
           AppText.t(
-            '📱 $running\nরুট অ্যাক্সেস: ${serviceOn ? 'চালু ✅' : 'বন্ধ ❌'}',
-            '📱 $running\nRoot access: ${serviceOn ? 'active ✅' : 'unavailable ❌'}',
+            '📱 $running\nঅটোমেশন অ্যাক্সেস: ${serviceOn ? 'চালু ✅' : 'বন্ধ ❌'}',
+            '📱 $running\nAutomation access: ${serviceOn ? 'active ✅' : 'unavailable ❌'}',
           ),
         );
         return;

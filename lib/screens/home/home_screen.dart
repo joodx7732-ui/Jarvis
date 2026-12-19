@@ -109,7 +109,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshStates() async {
-    final enabled = await _automation.isRootReady();
+    final enabled = await _automation.isAutomationReady();
     var overlay = false;
     try {
       overlay = await FlutterOverlayWindow.isActive();
