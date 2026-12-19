@@ -71,6 +71,10 @@ class MainActivity : FlutterActivity() {
     private var isContinuousListening = false
     private var isRestartPending = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    // Background microphone: Always-On listening requested by Dart, and whether
+    // MicForegroundService is currently running on our behalf.
+    private var bgMicRequested = false
+    private var micServiceUp = false
 
     private fun runRootAction(
         action: String,
@@ -167,15 +171,17 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         isAppInForeground = false
-        stopLiveSession("app paused")
-        stopNativeListening()
+        // Keep Live voice and Always-On running only while the microphone
+        // foreground service is up; otherwise Android silences the mic anyway.
+        if (!micServiceUp) stopLiveSession("app paused")
+        if (!bgMicRequested) stopNativeListening()
         super.onPause()
     }
 
     override fun onStop() {
         isAppInForeground = false
-        stopLiveSession("app stopped")
-        stopNativeListening()
+        if (!micServiceUp) stopLiveSession("app stopped")
+        if (!bgMicRequested) stopNativeListening()
         super.onStop()
     }
 
@@ -195,6 +201,8 @@ class MainActivity : FlutterActivity() {
         // The Dart side is tearing down; tear the engine down silently so we
         // never post channel calls into a detached Flutter engine.
         stopNativeListening(emitStatus = false)
+        bgMicRequested = false
+        updateMicService()
         if (isFinishing) {
             // Closing the main app should not leave the overlay window stuck
             // on top of other apps. Task-swipe removal is handled natively by
@@ -819,6 +827,25 @@ class MainActivity : FlutterActivity() {
         if (engine.isActive) {
             engine.stop(reason, emitDisconnected)
         }
+        updateMicService()
+    }
+
+    /** Starts/stops MicForegroundService so it runs only while it is needed. */
+    private fun updateMicService() {
+        val wanted = bgMicRequested || liveEngine?.isActive == true
+        if (wanted == micServiceUp) return
+        try {
+            val intent = Intent(this, MicForegroundService::class.java)
+            if (wanted) {
+                androidx.core.content.ContextCompat.startForegroundService(this, intent)
+            } else {
+                stopService(intent)
+            }
+            micServiceUp = wanted
+        } catch (e: Exception) {
+            android.util.Log.e("JARVIS_VOICE", "mic service ${if (wanted) "start" else "stop"} failed: ${e.message}")
+            if (wanted) micServiceUp = false
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -838,6 +865,12 @@ class MainActivity : FlutterActivity() {
                 "stopListening" -> {
                     stopNativeListening()
                     result.success(true)
+                }
+                "setBackgroundListening" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    bgMicRequested = enabled
+                    updateMicService()
+                    result.success(if (enabled) micServiceUp else true)
                 }
                 "notifyMediaStarted" -> {
                     val durationMs = (call.argument<Number>("durationMs")?.toLong()) ?: 30000L
@@ -882,6 +915,7 @@ class MainActivity : FlutterActivity() {
                     if (liveEngine == null) {
                         liveEngine = GeminiLiveEngine(applicationContext) { event ->
                             liveEventSink?.success(event)
+                            updateMicService()
                         }
                     }
                     val key = call.argument<String>("apiKey") ?: ""
@@ -896,6 +930,7 @@ class MainActivity : FlutterActivity() {
                         liveEngine?.stop("restart requested", false)
                     }
                     val started = liveEngine?.start(key, voice, languages, instruction) == true
+                    updateMicService()
                     result.success(started)
                 }
                 "stopLiveSession" -> {

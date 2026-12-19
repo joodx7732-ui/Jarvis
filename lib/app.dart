@@ -114,9 +114,10 @@ class _PrivateAgentAppState extends State<PrivateAgentApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.detached) {
+    // Live voice now survives pause/hidden through the native microphone
+    // foreground service; only a real teardown stops it here. Without that
+    // service the native side stops the session itself in onPause/onStop.
+    if (state == AppLifecycleState.detached) {
       unawaited(GeminiLiveVoiceService.instance.handleAppBackgrounded());
     }
     if (state == AppLifecycleState.resumed && !_rootReady) {

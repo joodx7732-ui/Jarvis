@@ -86,6 +86,13 @@
                 android:value="Shows the PrivateAgent floating control bubble and transcript panel on top of other apps while the agent performs UI automation." />
         </service>
 
+        <!-- Microphone foreground service: keeps Always-On / Live voice alive while the app is in recents -->
+        <service
+            android:name=".MicForegroundService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="microphone" />
+
         <!-- Notification Listener for live email & SMS inbox triage -->
         <service
             android:name=".InboxNotificationListenerService"
