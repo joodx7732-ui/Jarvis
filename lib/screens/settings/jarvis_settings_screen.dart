@@ -1482,7 +1482,7 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
                 style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
               ),
               subtitle: const Text(
-                'অ্যাক্সেসিবিলিটি সার্ভিস সরানো হয়েছে বলে রেকর্ডিং এখন পাওয়া যাচ্ছে না। আগে সেভ করা ম্যাক্রো রিপ্লে করা যাবে।',
+                'root-only বিল্ডে লাইভ রেকর্ডিং নিষ্ক্রিয়। ডিভাইসে যাচাই ছাড়া ভুয়া সাফল্য দেখানো हয় না। আগে সেভ করা ম্যাক্রো রিপ্লে করা যাবে।',
                 style: TextStyle(fontSize: 12),
               ),
               value: false,

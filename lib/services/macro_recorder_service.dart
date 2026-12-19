@@ -11,24 +11,25 @@ import 'task_executor.dart';
 
 /// Autonomous "Macro Recorder" (Self-Creating Hermes Skills)
 ///
-/// NOTE: Interactive recording depended on Android AccessibilityEvent capture.
-/// With the Accessibility Service removed, recording is disabled; the UI and
-/// callers get an honest Bangla limitation message. Replaying already-saved
-/// skills still works through [replaySkill] (root-backed TaskExecutor).
-/// [stopRecording] still accepts [mockEvents] so tests and imports can build
-/// skills from synthetic event maps.
+/// Live recording is intentionally disabled in this root-only build. A
+/// `getevent`-based recorder would need real device verification, so this
+/// build reports the limitation honestly instead of faking success. Replaying
+/// already-saved skills still works through [replaySkill]. [stopRecording]
+/// keeps accepting [mockEvents] for tests/imports.
 class MacroRecorderService extends ChangeNotifier {
   MacroRecorderService._();
   static final MacroRecorderService instance = MacroRecorderService._();
 
   /// Bangla reason shown when recording is requested.
   static const String recordingUnavailableMessage =
-      'এই root-only বিল্ডে লাইভ ম্যাক্রো রেকর্ডিং এখনো চালু নেই। '
+      'এই root-only বিল্ডে লাইভ ম্যাক্রো রেকর্ডিং নিষ্ক্রিয়। getevent-ভিত্তিক '
+      'রেকর্ডিং ডিভাইসে যাচাই না করা পর্যন্ত চালু করা হয়নি—ভুয়া সাফল্য দেখানো হয় না। '
       'আগে সেভ করা ম্যাক্রো রিপ্লে করা যাবে।';
 
   static String get localizedRecordingUnavailableMessage => AppText.t(
         recordingUnavailableMessage,
-        'Live macro recording is not available in this root-only build. '
+        'Live macro recording is disabled in this root-only build. A getevent-based '
+        'recorder is not enabled until it is verified on a device; no fake success is reported. '
         'Previously saved macros can still be replayed.',
       );
 
