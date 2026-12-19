@@ -3,6 +3,8 @@ import 'package:installed_apps/app_info.dart';
 import 'package:installed_apps/installed_apps.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'root_service.dart';
+
 /// Queries installed apps and launches them by fuzzy name / package match.
 class AppLauncherService {
   AppLauncherService._();
@@ -34,6 +36,17 @@ class AppLauncherService {
     'contacts': 'com.google.android.contacts',
     'messages': 'com.google.android.apps.messaging',
     'sms': 'com.google.android.apps.messaging',
+    'facebook': 'com.facebook.katana',
+    'camera': 'com.android.camera2',
+    'ইউটিউব': 'com.google.android.youtube',
+    'হোয়াটসঅ্যাপ': 'com.whatsapp',
+    'ক্রোম': 'com.android.chrome',
+    'সেটিংস': 'com.android.settings',
+    'ফেসবুক': 'com.facebook.katana',
+    'ম্যাপস': 'com.google.android.apps.maps',
+    'জিমেইল': 'com.google.android.gm',
+    'প্লে স্টোর': 'com.android.vending',
+    'ক্যামেরা': 'com.android.camera2',
   };
 
   /// All launchable, non-system apps (cached for the process lifetime).
@@ -97,10 +110,75 @@ class AppLauncherService {
 
   /// Launches [query] (name or package). Returns a human-readable outcome
   /// message: the app name on success, null on failure.
-  Future<String?> launch(String query) async {
-    final q = query.trim().toLowerCase();
+  static bool _isPackageId(String value) =>
+      RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$').hasMatch(value);
 
-    // Check alias packages first for 100% reliable opening of core apps
+  static String _normalizeAppQuery(String query) {
+    var q = query.trim().toLowerCase();
+    q = q.replaceFirst(
+      RegExp(r'^(?:open|launch|start|খোলো|খুলে\s+দাও|ওপেন\s+করো|চালু\s+করো|চালাও)\s+', caseSensitive: false),
+      '',
+    );
+    q = q.replaceAll(RegExp(r'\s+(?:app|অ্যাপ)$'), '').trim();
+    return q;
+  }
+
+  Future<String?> _resolveRootPackage(String query) async {
+    final q = _normalizeAppQuery(query);
+    if (q.isEmpty) return null;
+    if (_isPackageId(q)) return q;
+    final exact = _aliasPackages[q];
+    if (exact != null) return exact;
+    for (final entry in _aliasPackages.entries) {
+      if (q.contains(entry.key) || entry.key.contains(q)) return entry.value;
+    }
+
+    final res = await RootService.instance.runAction(
+      'list_packages',
+      params: {'thirdPartyOnly': false},
+    );
+    if (res.success) {
+      final data = res.data;
+      if (data is Map) {
+        final packages = data['packages'];
+        if (packages is List) {
+          for (final item in packages) {
+            if (item is! Map) continue;
+            final pkg = item['package']?.toString().toLowerCase() ?? '';
+            if (pkg == q || pkg.contains(q)) return pkg;
+          }
+        }
+      }
+    }
+
+    final app = await findApp(query);
+    return app?.packageName;
+  }
+
+  Future<bool> _openRoot(String packageName) async {
+    final res = await RootService.instance.runAction(
+      'app_open',
+      params: {'package': packageName},
+    );
+    if (!res.success) return false;
+    final data = res.data;
+    if (data is Map && data['verified'] == true) return true;
+    return false;
+  }
+
+  /// Root-first launch: resolve package, open with `am start -n`, and verify
+  /// the app actually came to the foreground. Falls back to the original
+  /// intent/plugin paths when root is unavailable or verification fails.
+  Future<String?> launch(String query) async {
+    final q = _normalizeAppQuery(query);
+    if (q.isEmpty) return null;
+
+    final pkg = await _resolveRootPackage(q);
+    if (pkg != null && await _openRoot(pkg)) {
+      return q.isNotEmpty ? q : pkg;
+    }
+
+    // Original fallback path (unchanged behavior when root is unavailable).
     final knownPkg = _aliasPackages[q];
     if (knownPkg != null) {
       try {
@@ -136,7 +214,6 @@ class AppLauncherService {
       }
     }
 
-    // Direct URL scheme fallbacks for high-frequency targets
     if (q.contains('play store') || q.contains('playstore') || q.contains('google play')) {
       try {
         final ok = await launchUrl(
@@ -177,3 +254,4 @@ class AppLauncherService {
     }
   }
 }
+

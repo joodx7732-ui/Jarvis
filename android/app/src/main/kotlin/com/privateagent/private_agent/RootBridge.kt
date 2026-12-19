@@ -316,6 +316,8 @@ object RootActions {
         "get_brightness",
         "app_start",
         "app_force_stop",
+        "app_resolve",
+        "app_open",
         "list_files",
         "search_files",
         "read_file",
@@ -346,6 +348,8 @@ object RootActions {
             "get_brightness" -> getBrightness()
             "app_start" -> appStart(args)
             "app_force_stop" -> appForceStop(args)
+            "app_resolve" -> appResolve(args)
+            "app_open" -> appOpen(args)
             "list_files" -> listFiles(args)
             "search_files" -> searchFiles(args)
             "read_file" -> readFile(context, args)
@@ -598,6 +602,71 @@ object RootActions {
         val pkg = (args["package"] as? String)?.trim() ?: return fail("bad_args", "প্যাকেজ নাম প্রয়োজন")
         if (!isValidPackage(pkg)) return fail("bad_args", "প্যাকেজ নাম অবৈধ")
         return runAction("monkey -p $pkg -c android.intent.category.LAUNCHER 1")
+    }
+
+    private fun appResolve(args: Map<String, Any?>): Map<String, Any?> {
+        val pkg = (args["package"] as? String)?.trim().orEmpty()
+        if (!isValidPackage(pkg)) return fail("bad_args", "প্যাকেজ নাম অবৈধ")
+        val res = RootBridge.run(
+            "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $pkg",
+            12000L
+        )
+        if (!res.ok) return failure(res, "app_resolve_failed")
+        val activity = res.stdout.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.contains('/') && it.startsWith(pkg) }
+            ?.substringAfter('/')
+            .orEmpty()
+        if (activity.isEmpty()) return fail("app_resolve_failed", "লঞ্চার activity পাওয়া যায়নি: $pkg")
+        return success(
+            data = mapOf("package" to pkg, "activity" to activity),
+            result = res
+        )
+    }
+
+    private fun appOpen(args: Map<String, Any?>): Map<String, Any?> {
+        val pkg = (args["package"] as? String)?.trim().orEmpty()
+        if (!isValidPackage(pkg)) return fail("bad_args", "প্যাকেজ নাম অবৈধ")
+        var activity = (args["activity"] as? String)?.trim().orEmpty()
+        if (activity.isEmpty()) {
+            val resolved = appResolve(mapOf("package" to pkg))
+            if (resolved["success"] != true) return resolved
+            @Suppress("UNCHECKED_CAST")
+            val data = resolved["data"] as? Map<String, Any?> ?: emptyMap()
+            activity = data["activity"]?.toString().orEmpty()
+        }
+        if (activity.isEmpty()) return fail("app_resolve_failed", "লঞ্চার activity পাওয়া যায়নি")
+        val start = RootBridge.run("am start -n $pkg/$activity", 12000L)
+        if (!start.ok) return failure(start, "app_open_failed")
+
+        // `monkey`/`am start` can exit 0 without actually foregrounding,
+        // so verify with foreground_app within ~3 seconds.
+        var verified = false
+        var lastPackage = ""
+        val deadline = System.currentTimeMillis() + 3000L
+        while (System.currentTimeMillis() < deadline) {
+            val fg = foregroundApp()
+            @Suppress("UNCHECKED_CAST")
+            val data = fg["data"] as? Map<String, Any?> ?: emptyMap()
+            lastPackage = data["package"]?.toString().orEmpty()
+            if (lastPackage == pkg) {
+                verified = true
+                break
+            }
+            Thread.sleep(200L)
+        }
+        val data = mapOf(
+            "package" to pkg,
+            "activity" to activity,
+            "verified" to verified,
+            "foreground" to lastPackage,
+            "output" to start.stdout.trim()
+        )
+        return if (verified) {
+            success(data = data, result = start)
+        } else {
+            fail("foreground_verify_failed", "App foreground হয়নি: $pkg (foreground=$lastPackage)")
+        }
     }
 
     private fun appForceStop(args: Map<String, Any?>): Map<String, Any?> {
@@ -890,6 +959,15 @@ object RootActions {
         )
     }
 
+    private fun parseForegroundPackages(output: String): List<String> {
+        val pkgRegex = Regex("([A-Za-z][A-Za-z0-9_]*\\.[A-Za-z0-9_.]+)/")
+        return pkgRegex.findAll(output)
+            .map { it.groupValues[1] }
+            .filter { it != "com.android.systemui" && it != "com.android.launcher3" }
+            .distinct()
+            .toList()
+    }
+
     private fun foregroundApp(): Map<String, Any?> {
         val cmd = "(dumpsys activity activities 2>/dev/null | " +
             "grep -E 'mResumedActivity|topResumedActivity' | head -n 4; " +
@@ -897,12 +975,7 @@ object RootActions {
             "grep -E 'mCurrentFocus|mFocusedApp' | head -n 4) || true"
         val res = RootBridge.run(cmd, 10000L)
         val output = res.stdout
-        val pkgRegex = Regex("([A-Za-z][A-Za-z0-9_]*\\.[A-Za-z0-9_.]+)/")
-        val packages = pkgRegex.findAll(output)
-            .map { it.groupValues[1] }
-            .filter { it != "com.android.systemui" }
-            .distinct()
-            .toList()
+        val packages = parseForegroundPackages(output)
         val packageName = packages.firstOrNull().orEmpty()
         return success(
             data = mapOf(
