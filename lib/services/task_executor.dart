@@ -443,6 +443,9 @@ class TaskExecutor extends ChangeNotifier {
       }
 
       final ok = await _performAction(decision, nodes);
+      // Root injection has no gesture-completion callback like accessibility
+      // did. A short settle keeps the next dump from racing the UI animation.
+      await Future<void>.delayed(const Duration(milliseconds: 120));
       _executedSteps.add(decision);
       _recovery.recordAction(decision);
       _pushTurn(

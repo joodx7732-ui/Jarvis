@@ -79,7 +79,9 @@ class MainActivity : FlutterActivity() {
         onResult: (Map<String, Any?>) -> Unit
     ) {
         RootChannel.runActionAsync(applicationContext, action, params) { res ->
-            if (isFinishing || isDestroyed) return@runActionAsync
+            // Always deliver. RootChannel already guards MethodChannel.Result
+            // posting if the Flutter engine detached; dropping the result here
+            // would leave the Dart future hanging.
             onResult(res)
         }
     }

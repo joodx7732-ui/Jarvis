@@ -3,6 +3,7 @@ package com.privateagent.private_agent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -11,6 +12,7 @@ import io.flutter.plugin.common.MethodChannel
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -338,7 +340,7 @@ object RootActions {
             "device_info" -> deviceInfo()
             "tap" -> tap(args)
             "swipe" -> swipe(args)
-            "scroll" -> scroll(args)
+            "scroll" -> scroll(context, args)
             "key" -> key(args)
             "type_text" -> typeText(context, args)
             "dump_ui" -> dumpUi(context)
@@ -406,15 +408,35 @@ object RootActions {
         return runAction("input swipe $x1 $y1 $x2 $y2 $duration")
     }
 
-    private fun scroll(args: Map<String, Any?>): Map<String, Any?> {
+    private fun scroll(context: Context, args: Map<String, Any?>): Map<String, Any?> {
         val direction = (args["direction"] as? String)?.lowercase() ?: "down"
         val size = screenMetrics() ?: return fail("screen_size_failed", "স্ক্রিনের আকার পাওয়া যায়নি")
         val w = size.first
         val h = size.second
-        val cx = w / 2
-        val cy = h / 2
-        val dy = (h * 0.30).toInt()
-        val dx = (w * 0.30).toInt()
+
+        // Prefer a real scrollable node's bounds (nested layouts are more
+        // reliable), exactly like the original accessibility implementation.
+        var left = 0
+        var top = 0
+        var right = w
+        var bottom = h
+        @Suppress("UNCHECKED_CAST")
+        val nodes = (dumpUi(context)["data"] as? List<Map<String, Any?>>) ?: emptyList()
+        val scrollable = nodes.firstOrNull { it["isScrollable"] == true }
+        if (scrollable != null) {
+            left = (scrollable["left"] as? Number)?.toInt() ?: left
+            top = (scrollable["top"] as? Number)?.toInt() ?: top
+            right = (scrollable["right"] as? Number)?.toInt() ?: right
+            bottom = (scrollable["bottom"] as? Number)?.toInt() ?: bottom
+            if (right - left < 40 || bottom - top < 40) {
+                left = 0; top = 0; right = w; bottom = h
+            }
+        }
+
+        val cx = (left + right) / 2
+        val cy = (top + bottom) / 2
+        val dy = ((bottom - top) * 0.30).toInt().coerceAtLeast(1)
+        val dx = ((right - left) * 0.30).toInt().coerceAtLeast(1)
         val duration = 380
         val command = when (direction) {
             "down" -> "input swipe $cx ${cy + dy / 2} $cx ${cy - dy / 2} $duration"
@@ -423,22 +445,62 @@ object RootActions {
             "right" -> "input swipe ${cx + dx / 2} $cy ${cx - dx / 2} $cy $duration"
             else -> return fail("bad_args", "অজানা স্ক্রল দিক: $direction")
         }
-        return runAction(command)
+        // Settle briefly so animations finish before the next UI dump.
+        return runAction("$command; sleep 1", 10000L)
     }
 
     private fun key(args: Map<String, Any?>): Map<String, Any?> {
         val key = (args["key"] as? String)?.lowercase() ?: return fail("bad_args", "key প্রয়োজন")
-        val code = KEY_CODES[key] ?: return fail("bad_args", "অনুমোদিত নয় এমন কী: $key")
-        return runAction("input keyevent $code")
+        return when (key) {
+            "notifications" -> {
+                val cmdStatus = RootBridge.run("cmd statusbar expand-notifications")
+                if (cmdStatus.ok) success(result = cmdStatus)
+                else runAction("input keyevent 83")
+            }
+            "quick_settings", "quicksettings" -> {
+                val cmdStatus = RootBridge.run("cmd statusbar expand-settings")
+                if (cmdStatus.ok) success(result = cmdStatus)
+                else runAction("input keyevent 86")
+            }
+            "power_dialog" -> {
+                val longPress = RootBridge.run("input keyevent --longpress 26")
+                if (longPress.ok) success(result = longPress)
+                else runAction("input keyevent 26")
+            }
+            else -> {
+                val code = KEY_CODES[key] ?: return fail("bad_args", "অনুমোদিত নয় এমন কী: $key")
+                runAction("input keyevent $code")
+            }
+        }
     }
 
     private fun typeText(context: Context, args: Map<String, Any?>): Map<String, Any?> {
         val text = args["text"] as? String ?: return fail("bad_args", "লেখার টেক্সট প্রয়োজন")
         if (text.isEmpty()) return fail("bad_args", "খালি টেক্সট")
 
-        // `input text` only supports simple printable ASCII and treats `%s`
-        // specially. Use it for that safe subset; for Bangla/Unicode, newlines
-        // or literal percent signs use the clipboard + PASTE keyevent instead.
+        // Original accessibility behavior: replace the focused editable node's
+        // text. If no node exists, fail honestly.
+        @Suppress("UNCHECKED_CAST")
+        val nodes = (dumpUi(context)["data"] as? List<Map<String, Any?>>) ?: emptyList()
+        val target = nodes.firstOrNull { it["isEditable"] == true }
+            ?: return fail("paste_failed", "কোনো editable ফিল্ড পাওয়া যায়নি")
+        val x = (target["centerX"] as? Number)?.toInt() ?: 0
+        val y = (target["centerY"] as? Number)?.toInt() ?: 0
+        if (x > 0 && y > 0) {
+            val focus = RootBridge.run("input tap $x $y; sleep 1")
+            if (!focus.ok) return failure(focus, "paste_failed")
+        }
+
+        val existing = target["text"]?.toString().orEmpty()
+        if (existing.isNotEmpty()) {
+            val clears = StringBuilder("input keyevent 123; ")
+            repeat((existing.length + 12).coerceAtMost(160)) {
+                clears.append("input keyevent 67; ")
+            }
+            val clearRes = RootBridge.run(clears.toString().trimEnd(' ', ';'), 12000L)
+            if (!clearRes.ok) return failure(clearRes, "paste_failed")
+        }
+
         if (isDirectInputText(text)) {
             val escaped = text.replace("'", "'\\''").replace(" ", "%s")
             return runAction("input text '$escaped'")
@@ -460,34 +522,46 @@ object RootActions {
 
     private fun dumpUi(context: Context): Map<String, Any?> {
         val file = File(context.cacheDir, "jarvis_ui_dump.xml")
-        try { if (file.exists()) file.delete() } catch (_: Exception) {}
-
         val path = file.absolutePath
-        val res = RootBridge.run("uiautomator dump '$path' >/dev/null 2>&1; chmod 644 '$path'", 10000L)
-        if (!res.ok) {
+        val metrics = screenMetrics()
+        var res = RootBridge.run("uiautomator dump '$path' >/dev/null 2>&1; chmod 644 '$path'", 12000L)
+        var attempt = 1
+        while ((!res.ok || !file.exists() || file.length() == 0L) && attempt < 3) {
+            attempt++
+            try { if (file.exists()) file.delete() } catch (_: Exception) {}
+            Thread.sleep(250L)
+            res = RootBridge.run(
+                "uiautomator dump --compressed '$path' >/dev/null 2>&1; chmod 644 '$path'",
+                12000L
+            )
+        }
+        if (!res.ok || !file.exists() || file.length() == 0L) {
             try { if (file.exists()) file.delete() } catch (_: Exception) {}
             return failure(res, "ui_dump_failed")
         }
-        if (!file.exists() || file.length() == 0L) {
-            return fail(
-                "ui_dump_failed",
-                "স্ক্রিনের UI ট্রি পড়া যায়নি (uiautomator dump ব্যর্থ)। কিছু ডিভাইসে বা লক স্ক্রিনে এটি সীমাবদ্ধ।"
-            )
-        }
 
         val nodes = try {
-            parseUiXml(file.readText())
+            parseUiXml(
+                file.readText(),
+                context.packageName,
+                metrics?.first ?: Int.MAX_VALUE,
+                metrics?.second ?: Int.MAX_VALUE,
+            )
         } catch (e: Exception) {
             return fail("ui_parse_failed", "UI XML বিশ্লেষণ ব্যর্থ: ${e.message}")
         } finally {
             try { file.delete() } catch (_: Exception) {}
         }
-
         return success(data = nodes, result = res)
     }
 
-    private fun parseUiXml(xml: String): List<Map<String, Any>> {
-        val out = mutableListOf<Map<String, Any>>()
+    private fun parseUiXml(
+        xml: String,
+        selfPackage: String,
+        maxWidth: Int,
+        maxHeight: Int,
+    ): List<Map<String, Any>> {
+        val parsed = mutableListOf<Pair<Map<String, Any>, String>>()
         val factory = DocumentBuilderFactory.newInstance()
         val builder = factory.newDocumentBuilder()
         val doc = builder.parse(InputSource(StringReader(xml)))
@@ -501,25 +575,37 @@ object RootActions {
             val desc = el.getAttribute("content-desc") ?: ""
             val className = el.getAttribute("class") ?: ""
             val viewId = el.getAttribute("resource-id") ?: ""
+            val pkg = el.getAttribute("package") ?: ""
             val clickable = el.getAttribute("clickable") == "true"
             val checkable = el.getAttribute("checkable") == "true"
             val scrollable = el.getAttribute("scrollable") == "true"
             val enabled = el.getAttribute("enabled") != "false"
-            val editable = className.contains("EditText") || className.contains("AutoComplete")
+            val focusable = el.getAttribute("focusable") == "true"
+            val focused = el.getAttribute("focused") == "true"
+            val password = el.getAttribute("password") == "true"
+            val editable = className.contains("EditText", ignoreCase = true) ||
+                className.contains("AutoComplete", ignoreCase = true) ||
+                ((focusable && focused) || password)
             val bounds = el.getAttribute("bounds") ?: ""
             val match = boundsRegex.find(bounds) ?: continue
 
-            val left = match.groupValues[1].toIntOrNull() ?: 0
-            val top = match.groupValues[2].toIntOrNull() ?: 0
-            val right = match.groupValues[3].toIntOrNull() ?: 0
-            val bottom = match.groupValues[4].toIntOrNull() ?: 0
-
+            var left = match.groupValues[1].toIntOrNull() ?: continue
+            var top = match.groupValues[2].toIntOrNull() ?: continue
+            var right = match.groupValues[3].toIntOrNull() ?: continue
+            var bottom = match.groupValues[4].toIntOrNull() ?: continue
             if (right - left <= 0 || bottom - top <= 0) continue
+            // Drop off-screen nodes and clamp bounds to the visible display.
+            if (left >= maxWidth || top >= maxHeight || right <= 0 || bottom <= 0) continue
+            left = left.coerceIn(0, maxWidth)
+            top = top.coerceIn(0, maxHeight)
+            right = right.coerceIn(0, maxWidth)
+            bottom = bottom.coerceIn(0, maxHeight)
+
             val interesting = text.isNotBlank() || desc.isNotBlank() ||
                 clickable || editable || scrollable || checkable
             if (!interesting) continue
 
-            out.add(
+            parsed.add(
                 hashMapOf(
                     "index" to index,
                     "text" to text,
@@ -537,12 +623,15 @@ object RootActions {
                     "bottom" to bottom,
                     "centerX" to (left + right) / 2,
                     "centerY" to (top + bottom) / 2
-                )
+                ) to pkg
             )
             index++
-            if (index >= 200) break
         }
-        return out
+
+        // The original accessibility dump skipped JARVIS's own package while
+        // another app was visible. Keep self nodes only when nothing else exists.
+        val foreign = parsed.filter { it.second != selfPackage }
+        return (if (foreign.isNotEmpty()) foreign else parsed).map { it.first }
     }
 
     private fun screenshot(context: Context): Map<String, Any?> {
@@ -559,7 +648,21 @@ object RootActions {
             return fail("screenshot_failed", "স্ক্রিনশট নেওয়া যায়নি")
         }
         return try {
-            val bytes = file.readBytes()
+            val raw = file.readBytes()
+            val bytes = if (raw.size > 1_500_000) {
+                val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+                val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size, options)
+                if (bitmap != null) {
+                    val stream = ByteArrayOutputStream()
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 85, stream)
+                    bitmap.recycle()
+                    stream.toByteArray()
+                } else {
+                    raw
+                }
+            } else {
+                raw
+            }
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             success(data = b64, result = res)
         } catch (e: Exception) {
