@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'app_localization.dart';
 import 'inbox_service.dart';
 import 'screen_automation_service.dart';
 
@@ -10,7 +11,7 @@ enum AppPermissionType {
   sms,
   contacts,
   notifications,
-  accessibility,
+  root,
   overlay,
   notificationListener,
   batteryOptimization,
@@ -34,8 +35,8 @@ class AppPermissionInfo {
   });
 }
 
-/// Centralized permissions manager that audits and requests all Android permissions
-/// for hands-free voice, SMS inbox, email triage, and device automation.
+/// Centralized permissions manager that audits and requests Android permissions
+/// for voice, SMS, notifications and root-based device control.
 class PermissionManagerService extends ChangeNotifier {
   PermissionManagerService._();
   static final PermissionManagerService instance = PermissionManagerService._();
@@ -59,70 +60,80 @@ class PermissionManagerService extends ChangeNotifier {
     final notifStatus = await Permission.notification.isGranted;
     final batteryStatus = await Permission.ignoreBatteryOptimizations.isGranted;
 
-    final accessibilityStatus =
-        await ScreenAutomationService.instance.isServiceEnabled();
-    final overlayStatus =
-        await FlutterOverlayWindow.isPermissionGranted();
+    final rootStatus = await ScreenAutomationService.instance.isRootReady();
+    final overlayStatus = await FlutterOverlayWindow.isPermissionGranted();
     final notifListenerStatus =
         await InboxService.instance.isNotificationListenerEnabled();
 
     _permissions = [
       AppPermissionInfo(
         type: AppPermissionType.microphone,
-        title: 'Microphone & Voice Input',
-        description: 'Enables "Hey Jarvis" wake word detection and hands-free desk mode listening.',
+        title: AppText.t('মাইক্রোফোন ও ভয়েস ইনপুট', 'Microphone & voice input'),
+        description: AppText.t('“হেই জার্ভিস” ওয়েক ওয়ার্ড ও হ্যান্ডস-ফ্রি শোনার জন্য প্রয়োজন।',
+            'Needed for the “Hey Jarvis” wake word and hands-free listening.'),
         icon: Icons.mic_rounded,
         isGranted: micStatus,
       ),
       AppPermissionInfo(
         type: AppPermissionType.sms,
-        title: 'SMS Inbox & Messaging',
-        description: 'Allows reading incoming SMS messages, verification codes, and drafting text replies.',
+        title: AppText.t('এসএমএস ইনবক্স ও মেসেজিং', 'SMS inbox & messaging'),
+        description: AppText.t('ইনকামিং এসএমএস, ওটিপি কোড পড়া এবং টেক্সট রিপ্লাই খসড়া করতে দেয়।',
+            'Allows reading incoming SMS, OTP codes and drafting text replies.'),
         icon: Icons.sms_outlined,
         isGranted: smsStatus,
       ),
       AppPermissionInfo(
         type: AppPermissionType.contacts,
-        title: 'Contacts Access',
-        description: 'Resolves names for voice commands like "Text John" or "Call Mom".',
+        title: AppText.t('কনট্যাক্ট অ্যাক্সেস', 'Contacts access'),
+        description: AppText.t('“জনকে মেসেজ করো” বা “মাকে কল করো” কমান্ডের জন্য নাম মেলাতে দেয়।',
+            'Matches names for commands like “message John” or “call Mum”.'),
         icon: Icons.contacts_outlined,
         isGranted: contactsStatus,
       ),
       AppPermissionInfo(
         type: AppPermissionType.notificationListener,
-        title: 'Email & Notification Access',
-        description: 'Enables live incoming email triage and notification summaries for Gmail & Outlook.',
+        title: AppText.t('ইমেইল ও নোটিফিকেশন অ্যাক্সেস', 'Email & notification access'),
+        description: AppText.t('জিমেইল ও আউটলুকের নতুন ইমেইল ও নোটিফিকেশনের সারমর্ম পড়তে দেয়।',
+            'Summarizes new Gmail/Outlook email and notifications.'),
         icon: Icons.mark_email_unread_outlined,
         isGranted: notifListenerStatus,
         isSystemSettingsOnly: true,
       ),
       AppPermissionInfo(
-        type: AppPermissionType.accessibility,
-        title: 'Accessibility Service',
-        description: 'Empowers PrivateAgent to tap, type, scroll, and execute autonomous tasks across apps.',
-        icon: Icons.accessibility_new_rounded,
-        isGranted: accessibilityStatus,
-        isSystemSettingsOnly: true,
+        type: AppPermissionType.root,
+        title: AppText.t('রুট অ্যাক্সেস (su)', 'Root access (su)'),
+        description: AppText.t(
+          'রুটের মাধ্যমে ট্যাপ, টাইপ, স্ক্রল, স্ক্রিনশট ও টাস্ক চালানো সক্রিয় করে। '
+          'শুধুমাত্র অনুমোদিত অ্যাকশনগুলোই ব্যবহার করা হয় — কোথাও অ্যাক্সেসিবিলিটি সার্ভিস নেই।',
+          'Enables taps, typing, scrolling, screenshots and tasks through root. '
+          'Only allowlisted actions are used — no accessibility service anywhere.',
+        ),
+        icon: Icons.developer_mode_rounded,
+        isGranted: rootStatus,
       ),
       AppPermissionInfo(
         type: AppPermissionType.overlay,
-        title: 'Display Over Other Apps',
-        description: 'Allows the floating holographic bubble and transcript panel over other applications.',
+        title: AppText.t('অন্যান্য অ্যাপের ওপর প্রদর্শন', 'Display over other apps'),
+        description: AppText.t('ভাসমান হলোগ্রামিক বাবল ও ট্রান্সক্রিপ্ট প্যানেল অন্য অ্যাপের ওপর দেখাতে দেয়।',
+            'Shows the floating holographic bubble and transcript panel over other apps.'),
         icon: Icons.layers_outlined,
         isGranted: overlayStatus,
         isSystemSettingsOnly: true,
       ),
       AppPermissionInfo(
         type: AppPermissionType.notifications,
-        title: 'System Notifications',
-        description: 'Sends calendar alerts, daily morning briefings, and background status updates.',
+        title: AppText.t('সিস্টেম নোটিফিকেশন', 'System notifications'),
+        description: AppText.t('ক্যালেন্ডার অ্যালার্ট, সকালের ব্রিফিং ও ব্যাকগ্রাউন্ড স্টেটাস আপডেট পাঠায়।',
+            'Sends calendar alerts, morning briefings and background status updates.'),
         icon: Icons.notifications_active_outlined,
         isGranted: notifStatus,
       ),
       AppPermissionInfo(
         type: AppPermissionType.batteryOptimization,
-        title: 'Unrestricted Background Battery',
-        description: 'Prevents Android OS from sleeping or terminating continuous listening in desk mode.',
+        title: AppText.t('আনরেস্ট্রিক্টেড ব্যাকগ্রাউন্ড ব্যাটারি',
+            'Unrestricted background battery'),
+        description: AppText.t('ডেস্ক মোডে অবিরাম শোনা ও ব্যাকগ্রাউন্ড কাজ বন্ধ হওয়া থেকে আন্ড্রয়েডকে বিরত রাখে।',
+            'Prevents Android from stopping continuous desk-mode listening and background work.'),
         icon: Icons.battery_charging_full_rounded,
         isGranted: batteryStatus,
         isSystemSettingsOnly: true,
@@ -156,9 +167,10 @@ class PermissionManagerService extends ChangeNotifier {
         await refresh();
         return status.isGranted;
 
-      case AppPermissionType.accessibility:
-        await ScreenAutomationService.instance.openAccessibilitySettings();
-        return false;
+      case AppPermissionType.root:
+        final ok = await ScreenAutomationService.instance.requestRootAccess();
+        if (ok) await refresh();
+        return ok;
 
       case AppPermissionType.overlay:
         await InboxService.instance.openOverlaySettings();
@@ -190,4 +202,3 @@ class PermissionManagerService extends ChangeNotifier {
     await openAppSettings();
   }
 }
-

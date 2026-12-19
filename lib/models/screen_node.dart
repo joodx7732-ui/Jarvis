@@ -1,5 +1,5 @@
-/// A flattened accessibility node coming from the native
-/// `AgentAccessibilityService.dumpScreen()` call.
+/// A flattened UI node coming from the native root-backed `dumpScreen`
+/// (`uiautomator dump` parsed by `RootActions.parseUiXml`).
 class ScreenNode {
   final int index;
   final String text;

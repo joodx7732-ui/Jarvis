@@ -215,7 +215,9 @@ class GlassTextField extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Colors.transparent,
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.04)
+            : Colors.black.withValues(alpha: 0.03),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isDark

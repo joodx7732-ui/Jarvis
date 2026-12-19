@@ -76,7 +76,7 @@ class HermesEvolutionService extends ChangeNotifier {
 
 ## 1. Runtime Capabilities
 - **Acoustic Engine**: Continuous background listening with real-time RMS silence boundary detector & neural voice synthesis.
-- **System Automation**: Full Android UI control via accessibility, hardware volume, screen luminosity, and flashlight management.
+- **System Automation**: Full Android UI control via root (allowlisted commands), hardware volume, screen luminosity, and flashlight management.
 - **Intelligence Protocols**: Real-time web search synthesis, news briefing, stock/crypto tracking, email triage, and to-do management.
 
 ## 2. Active Hardware Protocols (Hermes Engine)
@@ -87,7 +87,7 @@ class HermesEvolutionService extends ChangeNotifier {
 
 ## 3. Self-Evolving Skill Distillation
 - When recurring tasks succeed, the Hermes Engine distills the parameters into reproducible skills.
-- Failsafe fallback: Degrades gracefully to offline Ollama and system-level TTS when disconnected.
+- Failsafe fallback: Reports a clear Bangla connection error and uses system-level TTS when offline.
 ''';
 
   // ---------------------------------------------------------------------------
@@ -221,7 +221,7 @@ ${protocolLines.toString().trim()}
 
 ## 3. Self-Evolving Skill Distillation
 - Auto-distills recurring successful workflows into executable device routines.
-- Failsafe fallback: 100% on-device Ollama local-first privacy mode ready.
+- Failsafe fallback: Root allowlist + Android Keystore for the Gemini API key.
 
 ---
 *Self-evolved by Hermes Engine on ${DateTime.now().toLocal().toString().split('.').first}*

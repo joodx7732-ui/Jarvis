@@ -29,7 +29,7 @@ class _CodeBlackScreenState extends State<CodeBlackScreen>
   final List<String> _fakeLogs = [
     'CRITICAL KERNEL INTEGRITY FAILURE: mem_core_isolate() returned 0xDEADBEEF',
     'SECURITY FAULT: Cryptographic enclave checksum mismatch at 0x7FFF0049',
-    'DEFENSE PROTOCOL: Shizuku / ADB isolation active. USB debugging disabled.',
+    'DEFENSE PROTOCOL: Root / ADB isolation active. USB debugging disabled.',
     'WARNING: Unauthorized tactile inputs detected. Geo-coordinates locked.',
     'ENCRYPTION LAYER: 4096-bit AES lockdown engaged. Volatile cache scrubbed.',
     'TRANSMITTING SATELLITE TELEMETRY TO ABUZAR DEFENSE COMMAND...',

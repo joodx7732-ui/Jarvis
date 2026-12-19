@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'edge_tts_service.dart';
 import 'gemini_tts_service.dart';
 import 'settings_service.dart';
 
@@ -17,9 +19,16 @@ class VoiceService {
 
   static const MethodChannel _nativeSpeechChannel =
       MethodChannel('com.privateagent/speech');
+  final FlutterTts _tts = FlutterTts();
 
   bool _speechReady = false;
+  bool _ttsReady = false;
   bool _listening = false;
+  bool _backgroundListeningActive = false;
+  bool _liveVoiceActive = false;
+  Completer<void>? _speakCompleter;
+  /// Invalidates in-flight start operations and stale native callbacks.
+  int _session = 0;
 
   final ValueNotifier<bool> isSpeaking = ValueNotifier<bool>(false);
   final ValueNotifier<double> soundLevel = ValueNotifier<double>(0.0);
@@ -31,6 +40,8 @@ class VoiceService {
 
   bool get isListening => _listening;
   bool get isAvailable => _speechReady;
+  bool get backgroundListeningActive => _backgroundListeningActive;
+  bool get isLiveVoiceActive => _liveVoiceActive;
 
   void _initNativeSpeechChannel() {
     _nativeSpeechChannel.setMethodCallHandler((call) async {
@@ -51,6 +62,9 @@ class VoiceService {
           final status = call.arguments.toString();
           onSpeechStatus?.call(status);
           if (status == 'listening') {
+            // Ignore a late native callback that arrives after we already
+            // stopped listening; otherwise the mic indicator re-arms itself.
+            if (!_listening) return;
             _listening = true;
             listeningNotifier.value = true;
             onListeningChanged?.call(true);
@@ -70,6 +84,9 @@ class VoiceService {
 
   Future<bool> _ensureMicPermission() async {
     try {
+      // Avoid even issuing a permission request when access already exists,
+      // so auto-armed Always-On paths stay silent unless the user opts in.
+      if (await Permission.microphone.isGranted) return true;
       final status = await Permission.microphone.request();
       return status.isGranted;
     } catch (_) {
@@ -91,10 +108,145 @@ class VoiceService {
     return _speechReady;
   }
 
-  /// TTS is handled exclusively by Gemini; retained for older UI call sites.
-  Future<void> initTts({String? voiceProfile}) async {}
+  Future<void> initTts({String? voiceProfile}) async {
+    final settings = SettingsService.instance;
+    final profile = voiceProfile ?? settings.jarvisVoice;
+    final english = settings.language == AppLanguage.english;
+    try {
+      var locale = english ? 'en-US' : 'bn-BD';
+      var pitch = 1.0;
+      var rate = english ? 0.52 : 0.5;
 
-  Future<void> reconfigureVoice([String? profile]) async {}
+      if (english) {
+        switch (profile) {
+          case 'friday':
+            locale = 'en-IE';
+            pitch = 1.05;
+            rate = 0.52;
+            break;
+          case 'stark':
+            locale = 'en-US';
+            pitch = 0.95;
+            rate = 0.55;
+            break;
+          case 'kip':
+            locale = 'en-GB';
+            pitch = 0.78;
+            rate = 0.48;
+            break;
+          case 'cortana':
+            locale = 'en-US';
+            pitch = 1.10;
+            rate = 0.52;
+            break;
+          case 'paul':
+            locale = 'en-GB';
+            pitch = 0.86;
+            rate = 0.48;
+            break;
+          default:
+            locale = 'en-US';
+            pitch = 1.0;
+            rate = 0.52;
+            break;
+        }
+      }
+
+      await _tts.setLanguage(locale);
+      await _tts.setPitch(pitch);
+      await _tts.setSpeechRate(rate);
+
+      try {
+        final dynamic voices = await _tts.getVoices;
+        if (voices is List && voices.isNotEmpty) {
+          final target = locale.toLowerCase().replaceAll('_', '-');
+          final prefix = target.split('-').first;
+          Map? exact;
+          Map? family;
+          for (final v in voices) {
+            if (v is! Map) continue;
+            final loc =
+                (v['locale'] ?? '').toString().toLowerCase().replaceAll('_', '-');
+            if (loc == target) {
+              exact = v;
+              break;
+            }
+            if (family == null &&
+                (loc.startsWith('$prefix-') || loc == prefix)) {
+              family = v;
+            }
+          }
+          final chosen = exact ?? family;
+          if (chosen != null) {
+            await _tts.setVoice({
+              'name': chosen['name'].toString(),
+              'locale': chosen['locale'].toString(),
+            });
+          }
+        }
+      } catch (_) {}
+
+      await _tts.awaitSpeakCompletion(true);
+
+      _tts.setStartHandler(() {
+        isSpeaking.value = true;
+      });
+      _tts.setCompletionHandler(() {
+        isSpeaking.value = false;
+        if (_speakCompleter != null && !_speakCompleter!.isCompleted) {
+          _speakCompleter!.complete();
+        }
+      });
+      _tts.setErrorHandler((_) {
+        isSpeaking.value = false;
+        if (_speakCompleter != null && !_speakCompleter!.isCompleted) {
+          _speakCompleter!.complete();
+        }
+      });
+      _tts.setCancelHandler(() {
+        isSpeaking.value = false;
+        if (_speakCompleter != null && !_speakCompleter!.isCompleted) {
+          _speakCompleter!.complete();
+        }
+      });
+
+      _ttsReady = true;
+    } catch (_) {
+      try {
+        await _tts.setLanguage(english ? 'en-US' : 'bn-BD');
+        _ttsReady = true;
+      } catch (_) {
+        _ttsReady = false;
+      }
+    }
+  }
+
+  /// Forces re-initialization of TTS with a new voice profile.
+  Future<void> reconfigureVoice([String? profile]) async {
+    _ttsReady = false;
+    await initTts(voiceProfile: profile);
+  }
+
+  /// Suspends the legacy SpeechRecognizer/TTS stack while Gemini Live owns
+  /// the microphone and audio output. No automatic re-arm happens here; the
+  /// normal foreground/Always-On flow resumes after Live ends.
+  Future<void> setLiveVoiceActive(bool active) async {
+    if (!active) {
+      _liveVoiceActive = false;
+      return;
+    }
+    _liveVoiceActive = true;
+    _session++;
+    _listening = false;
+    onSpeechResult = null;
+    listeningNotifier.value = false;
+    onListeningChanged?.call(false);
+    try {
+      await _nativeSpeechChannel.invokeMethod('stopListening');
+    } catch (_) {}
+    await setBackgroundListeningEnabled(false);
+    await stopSpeaking();
+  }
 
   /// Starts native continuous speech recognition.
   /// [onResult] receives primary recognized words, isFinal, and N-best candidates.
@@ -103,7 +255,12 @@ class VoiceService {
     bool continuous = true,
     bool manual = false,
   }) async {
+    if (_liveVoiceActive) {
+      debugPrint('[VoiceService] startListening ignored: Gemini Live is active');
+      return false;
+    }
     if (!await initSpeech()) return false;
+    final session = ++_session;
     onSpeechResult = onResult;
     if (_listening && continuous && !manual) {
       // Already running continuous listening loop
@@ -113,7 +270,15 @@ class VoiceService {
       await _nativeSpeechChannel.invokeMethod('startListening', {
         'continuous': continuous,
         'manual': manual,
+        'language': SettingsService.instance.speechLocale,
       });
+      if (session != _session) {
+        // stopListening() won the race while the platform call was in flight.
+        try {
+          await _nativeSpeechChannel.invokeMethod('stopListening');
+        } catch (_) {}
+        return false;
+      }
       _listening = true;
       listeningNotifier.value = true;
       onListeningChanged?.call(true);
@@ -137,9 +302,32 @@ class VoiceService {
     } catch (_) {}
   }
 
+  /// Starts/stops the native microphone foreground service used by
+  /// Always-On listening. The existing SpeechRecognizer path stays unchanged.
+  Future<bool> setBackgroundListeningEnabled(bool enabled) async {
+    if (!enabled) {
+      _backgroundListeningActive = false;
+    }
+    try {
+      final ok = await _nativeSpeechChannel.invokeMethod<bool>(
+            'setBackgroundListening',
+            {'enabled': enabled},
+          ) ??
+          false;
+      _backgroundListeningActive = enabled && ok;
+      return _backgroundListeningActive;
+    } catch (e) {
+      debugPrint('[VoiceService] setBackgroundListening error: $e');
+      _backgroundListeningActive = false;
+      return false;
+    }
+  }
+
   /// Stops speech recognition immediately.
   Future<void> stopListening() async {
+    _session++;
     _listening = false;
+    onSpeechResult = null;
     listeningNotifier.value = false;
     onListeningChanged?.call(false);
     try {
@@ -163,21 +351,71 @@ class VoiceService {
   }
 
   Future<void> speak(String text) async {
+    if (_liveVoiceActive) {
+      debugPrint('[VoiceService] speak ignored: Gemini Live is active');
+      return;
+    }
     final clean = sanitizeForSpeech(text);
     if (clean.isEmpty) return;
 
-    if (_listening) {
+    // Temporarily pause microphone while speaking to eliminate echo and feedback
+    final wasListening = _listening;
+    if (wasListening) {
       await stopListening();
     }
+
     await stopSpeaking();
     isSpeaking.value = true;
+
     try {
-      final played = await GeminiTtsService.instance.speak(
-        clean,
-        languageCode: SettingsService.instance.appLanguageTtsCode,
-      );
-      if (!played) {
-        debugPrint('[VoiceService] Gemini TTS did not return playable audio.');
+      final settings = SettingsService.instance;
+
+      // 1. Prefer Gemini native speech when enabled and an API key exists.
+      if (settings.useGeminiTts && settings.hasApiKey) {
+        try {
+          final played = await GeminiTtsService.instance.speak(clean);
+          if (played) return;
+        } catch (e) {
+          debugPrint('[VoiceService] Gemini TTS error, falling back: $e');
+        }
+      }
+
+      // 2. Try Ultra-Realistic Studio Neural Voice if enabled
+      if (settings.useNeuralVoice) {
+        try {
+          final configured = settings.jarvisNeuralVoice;
+          final edgeVoice = settings.language == AppLanguage.english
+              ? (configured.startsWith('en-')
+                  ? configured
+                  : 'en-US-GuyNeural')
+              : (configured.startsWith('bn-')
+                  ? configured
+                  : 'bn-BD-NabanitaNeural');
+          final played = await EdgeTtsService.instance.speak(
+            clean,
+            voice: edgeVoice,
+          );
+          if (played) {
+            return;
+          }
+        } catch (e) {
+          debugPrint('[VoiceService] Neural voice error, falling back to local TTS: $e');
+        }
+      }
+
+      // 3. Fall back to local FlutterTts (offline safe)
+      await initTts();
+      if (!_ttsReady) {
+        return;
+      }
+      try {
+        _speakCompleter = Completer<void>();
+        await _tts.speak(clean);
+        // Wait for audio synthesis and speaker playback to finish completely
+        await _speakCompleter?.future;
+      } catch (_) {
+      } finally {
+        _speakCompleter = null;
       }
     } finally {
       isSpeaking.value = false;
@@ -185,8 +423,14 @@ class VoiceService {
   }
 
   Future<void> stopSpeaking() async {
-    await GeminiTtsService.instance.stop();
-    isSpeaking.value = false;
+    try {
+      await GeminiTtsService.instance.stop();
+      await EdgeTtsService.instance.stop();
+      await _tts.stop();
+      isSpeaking.value = false;
+      if (_speakCompleter != null && !_speakCompleter!.isCompleted) {
+        _speakCompleter!.complete();
+      }
+    } catch (_) {}
   }
-
 }

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'ai_service.dart';
-import 'gemini_tts_service.dart';
+import 'edge_tts_service.dart';
 import 'vision_perception_service.dart';
 
 /// Supported problem domains for Optical HUD Solver.
@@ -124,7 +124,7 @@ Format as JSON:
         timestamp: DateTime.now(),
       );
 
-      unawaited(GeminiTtsService.instance.speak(spoken));
+      unawaited(EdgeTtsService.instance.speak(spoken));
       return _lastResult!;
     } catch (e) {
       _lastResult = OpticalSolveResult(

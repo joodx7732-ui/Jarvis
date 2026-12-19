@@ -49,6 +49,8 @@ flutter {
 }
 
 dependencies {
+    // Gemini Live Voice: native WebSocket transport for continuous audio streaming.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Required by flutter_local_notifications for java.time support below API 26+.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

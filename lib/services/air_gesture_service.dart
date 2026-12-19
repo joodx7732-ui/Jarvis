@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'gemini_tts_service.dart';
+import 'edge_tts_service.dart';
 import 'system_control_service.dart';
 
 /// 🖐️ Iron Man Zero-Touch Air Gestures Service
@@ -13,7 +13,7 @@ class AirGestureService extends ChangeNotifier {
   AirGestureService._();
 
   static final AirGestureService instance = AirGestureService._();
-  static const MethodChannel _channel = MethodChannel('com.privateagent/accessibility');
+  static const MethodChannel _channel = MethodChannel('com.privateagent/native');
 
   bool _isEnabled = false;
   String _lastGesture = 'none';
@@ -68,7 +68,7 @@ class AirGestureService extends ChangeNotifier {
           : 'Proximity sensor unavailable. Simulated gestures ready.';
       notifyListeners();
       if (_voiceFeedback) {
-        unawaited(GeminiTtsService.instance.speak(
+        unawaited(EdgeTtsService.instance.speak(
           'Zero-touch air gestures engaged, sir. Sensors monitoring overhead space.',
         ));
       }
@@ -90,7 +90,7 @@ class AirGestureService extends ChangeNotifier {
     _statusMessage = 'Air Gestures offline';
     notifyListeners();
     if (_voiceFeedback) {
-      unawaited(GeminiTtsService.instance.speak(
+      unawaited(EdgeTtsService.instance.speak(
         'Air gesture sensors disengaged, sir.',
       ));
     }

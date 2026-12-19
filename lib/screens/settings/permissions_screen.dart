@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../../services/app_localization.dart';
+
 import '../../services/permission_manager_service.dart';
 
-/// Centralized permissions management screen for user ease:
-/// Audits and requests all required permissions for Voice, SMS, Email, and Device Automation.
+/// পারমিশন ব্যবস্থাপনা স্ক্রিন — ভয়েস, এসএমএস, ইমেইল ও রুট-ভিত্তিক ডিভাইস কন্ট্রোলের
+/// সব প্রয়োজনীয় অনুমতি এক জায়গায় যাচাই ও অনুরোধ করে।
 class PermissionsScreen extends StatefulWidget {
   const PermissionsScreen({super.key});
 
@@ -41,10 +43,10 @@ class _PermissionsScreenState extends State<PermissionsScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('App Permissions'),
+        title: Text(context.t('অ্যাপ পারমিশন', 'App permissions')),
         actions: [
           IconButton(
-            tooltip: 'Refresh',
+            tooltip: context.t('রিফ্রেশ', 'Refresh'),
             icon: const Icon(Icons.refresh_rounded),
             onPressed: () => _service.refresh(),
           ),
@@ -91,7 +93,8 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '$granted of $total Permissions Active',
+                                  context.t('$total টির মধ্যে $granted টি পারমিশন সক্রিয়',
+                                      '$granted of $total permissions granted'),
                                   style: const TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.w700,
@@ -100,8 +103,12 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                                 const SizedBox(height: 2),
                                 Text(
                                   granted == total
-                                      ? 'All systems fully authorized for autonomous operation.'
-                                      : 'Some capabilities require user permission to function.',
+                                      ? context.t(
+                                          'সব সিস্টেম স্বায়ত্তশাসিত কাজের জন্য সম্পূর্ণ অনুমোদিত।',
+                                          'Fully authorized for all autonomous system tasks.')
+                                      : context.t(
+                                          'কিছু সুবিধা কাজ করতে অনুমতি প্রয়োজন।',
+                                          'Some features still need permission.'),
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: theme.colorScheme.onSurfaceVariant,
                                     fontSize: 12,
@@ -130,13 +137,16 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                           Expanded(
                             child: FilledButton.icon(
                               icon: const Icon(Icons.done_all_rounded, size: 18),
-                              label: const Text('Grant Core Permissions'),
+                              label: Text(context.t('মূল পারমিশন দিন',
+                                  'Grant core permissions')),
                               onPressed: () async {
                                 await _service.requestAllCorePermissions();
                                 if (context.mounted) {
                                   ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('Permissions requested'),
+                                    SnackBar(
+                                      content: Text(context.t(
+                                          'পারমিশন অনুরোধ পাঠানো হয়েছে',
+                                          'Permission requests sent')),
                                       duration: Duration(seconds: 2),
                                     ),
                                   );
@@ -153,7 +163,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
               const SizedBox(height: 20),
 
               // Permissions List
-              _sectionTitle('Communications & Inboxes'),
+              _sectionTitle(context.t('যোগাযোগ ও ইনবক্স', 'Communication & inbox')),
               for (final p in _service.permissions.where(
                 (p) =>
                     p.type == AppPermissionType.sms ||
@@ -166,11 +176,11 @@ class _PermissionsScreenState extends State<PermissionsScreen>
               ],
 
               const SizedBox(height: 14),
-              _sectionTitle('Core Voice & Automation'),
+              _sectionTitle(context.t('ভয়েস ও অটোমেশন', 'Voice & automation')),
               for (final p in _service.permissions.where(
                 (p) =>
                     p.type == AppPermissionType.microphone ||
-                    p.type == AppPermissionType.accessibility ||
+                    p.type == AppPermissionType.root ||
                     p.type == AppPermissionType.overlay ||
                     p.type == AppPermissionType.batteryOptimization,
               )) ...[
@@ -181,7 +191,8 @@ class _PermissionsScreenState extends State<PermissionsScreen>
               const SizedBox(height: 16),
               OutlinedButton.icon(
                 icon: const Icon(Icons.settings_outlined, size: 18),
-                label: const Text('Open System App Settings'),
+                label: Text(context.t('সিস্টেম অ্যাপ সেটিংস খুলুন',
+                    'Open system app settings')),
                 onPressed: () => _service.openAppInfo(),
               ),
             ],
@@ -257,7 +268,11 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                           ),
                         ),
                         child: Text(
-                          p.isGranted ? 'GRANTED' : (p.isSystemSettingsOnly ? 'CONFIGURE' : 'REQUIRED'),
+                          p.isGranted
+                              ? context.t('অনুমোদিত', 'Granted')
+                              : (p.isSystemSettingsOnly
+                                  ? context.t('কনফিগার', 'Configure')
+                                  : context.t('প্রয়োজন', 'Needed')),
                           style: TextStyle(
                             fontSize: 9.5,
                             fontWeight: FontWeight.w800,
@@ -293,11 +308,31 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                           size: 14,
                         ),
                         label: Text(
-                          p.isSystemSettingsOnly ? 'Open Settings' : 'Grant Permission',
+                          p.type == AppPermissionType.root
+                              ? context.t('রুট অনুমতি দিন', 'Grant root access')
+                              : (p.isSystemSettingsOnly
+                                  ? context.t('সেটিংস খুলুন', 'Open settings')
+                                  : context.t('অনুমতি দিন', 'Grant')),
                           style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                         ),
                         onPressed: () async {
-                          await _service.requestPermission(p.type);
+                          final ok = await _service.requestPermission(p.type);
+                          if (!context.mounted) return;
+                          if (p.type == AppPermissionType.root) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  ok
+                                      ? context.t('রুট অ্যাক্সেস অনুমোদিত হয়েছে।',
+                                          'Root access granted.')
+                                      : context.t(
+                                          'রুট (su) অনুমতি পাওয়া যায়নি। ডিভাইসে রুট/সুপারইউজার চালু আছে কিনা যাচাই করুন, তারপর আবার চেষ্টা করুন।',
+                                          'Root (su) access was not granted. Check root/superuser on the device and try again.'),
+                                ),
+                                duration: const Duration(seconds: 3),
+                              ),
+                            );
+                          }
                         },
                       ),
                     ),

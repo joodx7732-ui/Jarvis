@@ -1,16 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'secure_storage_service.dart';
+
 /// Interaction mode of the home screen.
 ///
 /// - [agent]: agent mode — tasks are executed on the device via the
-///   observe → think → act loop (accessibility service required).
+///   observe → think → act loop (root required).
 /// - [chat]: plain chatbot mode — messages get a conversational LLM reply,
 ///   no screen reading and no device actions.
 /// - [jarvis]: JARVIS mode — hands-free voice-first autonomous agent & assistant
 ///   with live holographic Iron Man HUD animation, intelligent action/chat routing,
 ///   and full device control.
 enum AppMode { agent, chat, jarvis }
+
+/// UI, speech recognition and AI response language.
+enum AppLanguage { bengali, english }
 
 /// Visual HUD display style for JARVIS mode.
 ///
@@ -20,135 +25,218 @@ enum JarvisScreenStyle { arcReactor, jarvis }
 
 /// Central, observable store for all user-configurable settings.
 ///
-/// Backed by SharedPreferences. Access via [SettingsService.instance] after
-/// calling [init] once at app start.
+/// Backed by SharedPreferences for non-sensitive flags, and by
+/// [SecureStorageService] (Android Keystore) for the Gemini API key.
+/// Access via [SettingsService.instance] after calling [init] once at app start.
 class SettingsService extends ChangeNotifier {
   SettingsService._();
   static final SettingsService instance = SettingsService._();
 
   SharedPreferences? _prefs;
+  String _apiKey = '';
+  bool _apiKeyLoaded = false;
+  bool _apiKeyPersisted = false;
 
   bool get isReady => _prefs != null;
 
+  static const String _secureKeyName = 'gemini_api_key';
+  static const String _legacyKeyPref = 'ai_api_key';
+
   Future<void> init() async {
     _prefs ??= await SharedPreferences.getInstance();
-
-    if (_prefs?.getBool('ai_use_system_prompt') != true) {
-      await _prefs?.setBool('ai_use_system_prompt', true);
+    // Default to true for action parsing, but preserve explicit user choice.
+    if (!_prefs!.containsKey('ai_use_system_prompt')) {
+      await _prefs!.setBool('ai_use_system_prompt', true);
     }
-
-    // Migrate old provider settings to Gemini only once.
-    final oldProvider = _prefs?.getString('ai_provider');
-    final oldModel = _prefs?.getString('ai_model');
-
-    if (oldProvider != 'gemini') {
-      await _prefs?.setString('ai_provider', 'gemini');
-      await _prefs?.setString(
-        'ai_base_url',
-        'https://generativelanguage.googleapis.com/v1beta/openai',
-      );
-      await _prefs?.setString('ai_model', 'gemini-3.5-flash-lite');
-    } else {
-      if (oldModel == null ||
-          oldModel.isEmpty ||
-          oldModel == 'gemini-2.0-flash' ||
-          oldModel == 'gemini-3.8-flash') {
-        await _prefs?.setString('ai_model', 'gemini-3.5-flash-lite');
-      }
-      if ((_prefs?.getString('ai_base_url') ?? '').isEmpty) {
-        await _prefs?.setString(
-          'ai_base_url',
-          'https://generativelanguage.googleapis.com/v1beta/openai',
-        );
-      }
-    }
+    await _loadApiKey();
   }
 
   // ------------------------------------------------------------------
-  // App language and Gemini-only TTS
+  // Gemini (sole AI provider)
   // ------------------------------------------------------------------
 
-  String get appLanguage => _prefs?.getString('app_language') ?? 'bn';
+  /// Default Gemini model. Verified against the live free-tier key.
+  static const String defaultGeminiModel = 'gemini-3.1-flash-lite';
 
-  Future<void> setAppLanguage(String value) async {
-    const supported = {'bn', 'en', 'hi', 'es', 'fr', 'de', 'ja', 'ar'};
-    if (!supported.contains(value)) return;
-    await _prefs?.setString('app_language', value);
-    notifyListeners();
-  }
-
-  String get appLanguageTtsCode {
-    switch (appLanguage) {
-      case 'bn': return 'bn-IN';
-      case 'hi': return 'hi-IN';
-      case 'es': return 'es-ES';
-      case 'fr': return 'fr-FR';
-      case 'de': return 'de-DE';
-      case 'ja': return 'ja-JP';
-      case 'ar': return 'ar-XA';
-      default: return 'en-US';
-    }
-  }
-
-  String get geminiTtsApiKey =>
-      _prefs?.getString('gemini_tts_api_key') ?? '';
-
-  Future<void> setGeminiTtsApiKey(String value) async {
-    await _prefs?.setString('gemini_tts_api_key', value.trim());
-    notifyListeners();
-  }
-
-  // ------------------------------------------------------------------
-  // AI provider
-  // ------------------------------------------------------------------
-
-  /// Well-known OpenAI-compatible providers.
-  static const Map<String, ({String label, String baseUrl, String model})>
-  providers = {
-    'gemini': (
-      label: 'Google Gemini',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      model: 'gemini-3.5-flash-lite',
-    ),
+  /// Selectable Gemini models verified to answer on the free API.
+  static const Map<String, String> geminiModelLabels = {
+    'gemini-3.1-flash-lite': 'Gemini 3.1 Flash Lite (ডিফল্ট — দ্রুত)',
+    'gemini-flash-lite-latest': 'Gemini Flash Lite Latest',
+    'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite',
+    'gemini-3-flash-preview': 'Gemini 3 Flash Preview',
+    'gemini-3.6-flash': 'Gemini 3.6 Flash',
   };
 
-  String get provider => _prefs?.getString('ai_provider') ?? 'gemini';
-  Future<void> setProvider(String value) async {
-    await _prefs?.setString('ai_provider', value);
-    final preset = providers[value];
-    if (preset != null && preset.baseUrl.isNotEmpty) {
-      await _prefs?.setString('ai_base_url', preset.baseUrl);
-      await _prefs?.setString('ai_model', preset.model);
+  List<String> get geminiModels => geminiModelLabels.keys.toList();
+
+  String get geminiModel {
+    final raw = _prefs?.getString('gemini_model');
+    if (raw != null && geminiModelLabels.containsKey(raw)) return raw;
+    return defaultGeminiModel;
+  }
+
+  /// Backward-friendly alias used by the AI layer.
+  String get model => geminiModel;
+
+  Future<void> setGeminiModel(String value) async {
+    final trimmed = value.trim();
+    if (!geminiModelLabels.containsKey(trimmed)) return;
+    await _prefs?.setString('gemini_model', trimmed);
+    notifyListeners();
+  }
+
+  Future<void> setModel(String value) => setGeminiModel(value);
+
+  // ------------------------------------------------------------------
+  // Speech output — Gemini TTS
+  // ------------------------------------------------------------------
+
+  static const String defaultGeminiTtsModel = 'gemini-3.8-flash-tts';
+
+  static const Map<String, String> geminiTtsModelLabels = {
+    'gemini-3.8-flash-tts': 'Gemini 3.8 Flash TTS',
+    'gemini-3.8-flash-lite-tts': 'Gemini 3.8 Flash Lite TTS',
+  };
+
+  /// Verified prebuilt Gemini TTS voices.
+  static const Map<String, String> geminiTtsVoiceLabels = {
+    'Kore': 'Kore',
+    'Puck': 'Puck',
+    'Charon': 'Charon',
+    'Fenrir': 'Fenrir',
+    'Aoede': 'Aoede',
+    'Leda': 'Leda',
+    'Orus': 'Orus',
+    'Zephyr': 'Zephyr',
+  };
+
+  String get geminiTtsModel {
+    final raw = _prefs?.getString('gemini_tts_model');
+    if (raw != null && geminiTtsModelLabels.containsKey(raw)) return raw;
+    return defaultGeminiTtsModel;
+  }
+
+  Future<void> setGeminiTtsModel(String value) async {
+    if (!geminiTtsModelLabels.containsKey(value)) return;
+    await _prefs?.setString('gemini_tts_model', value);
+    notifyListeners();
+  }
+
+  String get geminiTtsVoice {
+    final raw = _prefs?.getString('gemini_tts_voice');
+    if (raw != null && geminiTtsVoiceLabels.containsKey(raw)) return raw;
+    return 'Kore';
+  }
+
+  Future<void> setGeminiTtsVoice(String value) async {
+    if (!geminiTtsVoiceLabels.containsKey(value)) return;
+    await _prefs?.setString('gemini_tts_voice', value);
+    notifyListeners();
+  }
+
+  /// Prefer Gemini TTS when an API key is available. Falls back to Edge/local.
+  bool get useGeminiTts => _prefs?.getBool('use_gemini_tts') ?? true;
+  Future<void> setUseGeminiTts(bool value) async {
+    await _prefs?.setBool('use_gemini_tts', value);
+    notifyListeners();
+  }
+
+  /// Active UI / assistant language.
+  AppLanguage get language {
+    final raw = _prefs?.getString('ui_language') ?? 'bn';
+    return raw == 'en' ? AppLanguage.english : AppLanguage.bengali;
+  }
+
+  Locale get locale => language == AppLanguage.english
+      ? const Locale('en', 'US')
+      : const Locale('bn', 'BD');
+
+  /// BCP-47 locale passed to STT, AI prompts and Gemini TTS.
+  String get speechLocale => language == AppLanguage.english ? 'en-US' : 'bn-BD';
+
+  Future<void> setLanguage(AppLanguage value) async {
+    await _prefs?.setString('ui_language', value.name == 'english' ? 'en' : 'bn');
+    notifyListeners();
+  }
+
+  Future<void> _loadApiKey() async {
+    _apiKeyPersisted = false;
+    try {
+      var key = (await SecureStorageService.instance.load(_secureKeyName))
+              ?.trim() ??
+          '';
+      // One-time migration of the old plaintext SharedPreferences key.
+      final legacy = _prefs?.getString(_legacyKeyPref)?.trim() ?? '';
+      if (key.isEmpty && legacy.isNotEmpty) {
+        final migrated =
+            await SecureStorageService.instance.save(_secureKeyName, legacy);
+        if (migrated) {
+          key = legacy;
+          await _prefs?.remove(_legacyKeyPref);
+        } else {
+          debugPrint(
+            '[SettingsService] legacy API key migration failed: '
+            '${SecureStorageService.instance.lastError}',
+          );
+          key = '';
+        }
+      } else if (key.isNotEmpty && legacy.isNotEmpty) {
+        await _prefs?.remove(_legacyKeyPref);
+      }
+      _apiKey = key;
+      _apiKeyPersisted = key.isNotEmpty;
+    } catch (e) {
+      debugPrint('[SettingsService] failed to load API key: $e');
+      _apiKey = '';
+      _apiKeyPersisted = false;
     }
+    _apiKeyLoaded = true;
     notifyListeners();
   }
 
-  String get baseUrl =>
-      _prefs?.getString('ai_base_url') ??
-      providers[provider]?.baseUrl ??
-      providers['gemini']!.baseUrl;
-  Future<void> setBaseUrl(String value) async {
-    await _prefs?.setString('ai_base_url', value.trim());
+  bool get isApiKeyLoaded => _apiKeyLoaded;
+
+  bool get hasApiKey => _apiKey.isNotEmpty;
+
+  /// True only when the current key was actually saved/loaded from the
+  /// Keystore-backed native vault. False means it is session-only or unsaved.
+  bool get isApiKeyPersisted => _apiKeyPersisted;
+
+  String get apiKey => _apiKey;
+
+  /// Persists the key to Android Keystore-backed secure storage.
+  /// Returns false when secure storage could not persist the value.
+  Future<bool> setApiKey(String value) async {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      final wasPersisted = _apiKeyPersisted;
+      final removed = await SecureStorageService.instance.remove(_secureKeyName);
+      if (removed || !wasPersisted) {
+        _apiKey = '';
+        _apiKeyPersisted = false;
+      }
+      _apiKeyLoaded = true;
+      notifyListeners();
+      return removed;
+    }
+
+    _apiKey = trimmed;
+    _apiKeyLoaded = true;
+    final stored = await SecureStorageService.instance.save(_secureKeyName, trimmed);
+    if (!stored) {
+      debugPrint(
+        '[SettingsService] API key was not persisted to secure storage: '
+        '${SecureStorageService.instance.lastError}',
+      );
+    }
+    _apiKeyPersisted = stored;
     notifyListeners();
+    return stored;
   }
 
-  String get apiKey => _prefs?.getString('ai_api_key') ?? '';
-  Future<void> setApiKey(String value) async {
-    await _prefs?.setString('ai_api_key', value.trim());
-    notifyListeners();
-  }
+  Future<bool> clearApiKey() => setApiKey('');
 
-  String get model =>
-      _prefs?.getString('ai_model') ??
-      providers[provider]?.model ??
-      'gemini-3.5-flash-lite';
-  Future<void> setModel(String value) async {
-    await _prefs?.setString('ai_model', value.trim());
-    notifyListeners();
-  }
-
-  /// Defaults to 2048 so reasoning models (which burn completion tokens on
-  /// hidden thinking before answering) still have budget left for the reply.
+  /// Defaults to 2048 so reasoning models still have budget left for the reply.
   int get maxTokens => _prefs?.getInt('ai_max_tokens') ?? 2048;
   Future<void> setMaxTokens(int value) async {
     await _prefs?.setInt('ai_max_tokens', value.clamp(128, 16384));
@@ -228,7 +316,6 @@ class SettingsService extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------------
-  // ------------------------------------------------------------------
   // Interaction mode
   // ------------------------------------------------------------------
 
@@ -249,11 +336,11 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ------------------------------------------------------------------
   // Appearance, voice & onboarding
   // ------------------------------------------------------------------
 
   /// Visual HUD display style for JARVIS mode.
-  /// Options: [JarvisScreenStyle.arcReactor] ("Arc Reactor"), [JarvisScreenStyle.jarvis] ("Jarvis").
   JarvisScreenStyle get jarvisScreenStyle {
     final raw = _prefs?.getString('jarvis_screen_style') ?? 'arcReactor';
     return JarvisScreenStyle.values.firstWhere(
@@ -268,29 +355,29 @@ class SettingsService extends ChangeNotifier {
   }
 
   /// Whether JARVIS listens continuously like Google Home without tapping.
-  bool get jarvisAlwaysOn => _prefs?.getBool('jarvis_always_on') ?? true;
+  // Explicit opt-in: microphone listening must never arm itself on first launch.
+  bool get jarvisAlwaysOn => _prefs?.getBool('jarvis_always_on') ?? false;
   Future<void> setJarvisAlwaysOn(bool value) async {
     await _prefs?.setBool('jarvis_always_on', value);
     notifyListeners();
   }
 
-  /// Voice profile: 'paul' (British Jarvis), 'friday' (Irish), 'stark' (US), 'kip' (Deep), 'cortana' (Smooth).
-  String get jarvisVoice => _prefs?.getString('jarvis_voice') ?? 'paul';
+  /// Voice profile key. Kept for compatibility; Bangla voices are default.
+  String get jarvisVoice => _prefs?.getString('jarvis_voice') ?? 'nabanita';
   Future<void> setJarvisVoice(String value) async {
     await _prefs?.setString('jarvis_voice', value);
     notifyListeners();
   }
 
-  /// Studio Neural Voice (Edge-TTS) for ultra-realistic human speech.
-  /// Defaults to en-GB-RyanNeural (Paul Bettany British JARVIS style).
+  /// Studio Neural Voice (Edge-TTS). Defaults to Bangla (bn-BD-NabanitaNeural).
   String get jarvisNeuralVoice =>
-      _prefs?.getString('jarvis_neural_voice') ?? 'en-GB-RyanNeural';
+      _prefs?.getString('jarvis_neural_voice') ?? 'bn-BD-NabanitaNeural';
   Future<void> setJarvisNeuralVoice(String value) async {
     await _prefs?.setString('jarvis_neural_voice', value);
     notifyListeners();
   }
 
-  /// Whether to prioritize ultra-realistic neural human voices over offline TTS.
+  /// Whether to prioritize ultra-realistic neural voices over offline TTS.
   bool get useNeuralVoice =>
       _prefs?.getBool('jarvis_use_neural_voice') ?? true;
   Future<void> setUseNeuralVoice(bool value) async {
@@ -303,19 +390,6 @@ class SettingsService extends ChangeNotifier {
       _prefs?.getBool('jarvis_workflows_enabled') ?? true;
   Future<void> setJarvisWorkflowsEnabled(bool value) async {
     await _prefs?.setBool('jarvis_workflows_enabled', value);
-    notifyListeners();
-  }
-
-  /// Local-First Privacy Mode: forces on-device processing via local Ollama
-  /// (127.0.0.1:11434) and offline voice synthesis, zero cloud data leakage.
-  bool get localFirstPrivacyMode =>
-      _prefs?.getBool('local_first_privacy_mode') ?? false;
-  Future<void> setLocalFirstPrivacyMode(bool value) async {
-    await _prefs?.setBool('local_first_privacy_mode', value);
-    if (value) {
-      await setProvider('ollama');
-      await setUseNeuralVoice(false);
-    }
     notifyListeners();
   }
 
@@ -359,7 +433,6 @@ class SettingsService extends ChangeNotifier {
   // Advanced Features: Smart Home, Commute, Jarvis Eye, Macro Recorder
   // ------------------------------------------------------------------
 
-  /// Smart Home / Home Assistant URL (e.g. http://192.168.1.100:8123)
   String get homeAssistantUrl =>
       _prefs?.getString('smart_home_ha_url') ?? 'http://homeassistant.local:8123';
   Future<void> setHomeAssistantUrl(String value) async {
@@ -367,7 +440,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Home Assistant Long-Lived Access Token
   String get homeAssistantToken =>
       _prefs?.getString('smart_home_ha_token') ?? '';
   Future<void> setHomeAssistantToken(String value) async {
@@ -375,7 +447,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Whether Smart Home integration is enabled
   bool get smartHomeEnabled =>
       _prefs?.getBool('smart_home_enabled') ?? true;
   Future<void> setSmartHomeEnabled(bool value) async {
@@ -383,7 +454,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Default Smart Home entity ID (e.g. light.living_room)
   String get smartHomeDefaultEntity =>
       _prefs?.getString('smart_home_default_entity') ?? 'light.living_room';
   Future<void> setSmartHomeDefaultEntity(String value) async {
@@ -391,7 +461,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Commute: Home address / origin
   String get commuteHomeAddress =>
       _prefs?.getString('commute_home_address') ?? 'Downtown';
   Future<void> setCommuteHomeAddress(String value) async {
@@ -399,7 +468,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Commute: Work / standard destination address
   String get commuteWorkAddress =>
       _prefs?.getString('commute_work_address') ?? 'Tech Park';
   Future<void> setCommuteWorkAddress(String value) async {
@@ -407,7 +475,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Commute travel mode: 'driving', 'transit', 'walking', 'cycling'
   String get commuteMode =>
       _prefs?.getString('commute_mode') ?? 'driving';
   Future<void> setCommuteMode(String value) async {
@@ -415,7 +482,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Proactive Commute & Traffic warnings before meetings
   bool get proactiveCommuteEnabled =>
       _prefs?.getBool('proactive_commute_enabled') ?? true;
   Future<void> setProactiveCommuteEnabled(bool value) async {
@@ -423,7 +489,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Jarvis Eye Multimodal Camera Perception
   bool get jarvisEyeEnabled =>
       _prefs?.getBool('jarvis_eye_enabled') ?? true;
   Future<void> setJarvisEyeEnabled(bool value) async {
@@ -431,9 +496,11 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Autonomous Macro Recorder
+  /// Autonomous Macro Recorder — interactive recording is disabled without
+  /// an Accessibility Service; the toggle is kept for settings compatibility
+  /// and defaults to false.
   bool get macroRecorderEnabled =>
-      _prefs?.getBool('macro_recorder_enabled') ?? true;
+      _prefs?.getBool('macro_recorder_enabled') ?? false;
   Future<void> setMacroRecorderEnabled(bool value) async {
     await _prefs?.setBool('macro_recorder_enabled', value);
     notifyListeners();
@@ -443,7 +510,6 @@ class SettingsService extends ChangeNotifier {
   // Autonomous Proactive Vocalization & Scheduled Nudges
   // ------------------------------------------------------------------
 
-  /// Master switch: whether JARVIS can speak up proactively on its own
   bool get jarvisAutoSpeakEnabled =>
       _prefs?.getBool('jarvis_auto_speak_enabled') ?? true;
   Future<void> setJarvisAutoSpeakEnabled(bool value) async {
@@ -451,8 +517,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Whether JARVIS automatically opens a hands-free confirmation window
-  /// ("Yes" or "No") after asking a proactive question
   bool get proactiveVoiceConfirmationEnabled =>
       _prefs?.getBool('proactive_voice_confirmation_enabled') ?? true;
   Future<void> setProactiveVoiceConfirmationEnabled(bool value) async {
@@ -460,7 +524,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Proactive Bedtime / Night Mode prompt (around 9:30 PM - 11 PM)
   bool get proactiveNightModePrompt =>
       _prefs?.getBool('proactive_night_mode_prompt') ?? true;
   Future<void> setProactiveNightModePrompt(bool value) async {
@@ -468,7 +531,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Proactive Morning Briefing prompt (around 7:30 AM - 9 AM)
   bool get proactiveMorningBriefingPrompt =>
       _prefs?.getBool('proactive_morning_briefing_prompt') ?? true;
   Future<void> setProactiveMorningBriefingPrompt(bool value) async {
@@ -476,7 +538,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Proactive Study & Focus Protocol prompt (afternoon study session)
   bool get proactiveStudyPrompt =>
       _prefs?.getBool('proactive_study_prompt') ?? true;
   Future<void> setProactiveStudyPrompt(bool value) async {
@@ -484,7 +545,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Proactive Remaining Tasks Review (late afternoon agenda check)
   bool get proactiveTaskReminderPrompt =>
       _prefs?.getBool('proactive_task_reminder_prompt') ?? true;
   Future<void> setProactiveTaskReminderPrompt(bool value) async {
@@ -492,7 +552,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Proactive Upcoming Meeting Reminders (15-30m before calendar events)
   bool get proactiveMeetingReminders =>
       _prefs?.getBool('proactive_meeting_reminders') ?? true;
   Future<void> setProactiveMeetingReminders(bool value) async {
@@ -500,7 +559,6 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Proactive Low Battery Warning (< 20%)
   bool get proactiveBatteryAlert =>
       _prefs?.getBool('proactive_battery_alert') ?? true;
   Future<void> setProactiveBatteryAlert(bool value) async {

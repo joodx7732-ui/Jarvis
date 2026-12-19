@@ -2,6 +2,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/air_gesture_service.dart';
+import '../services/app_localization.dart';
 
 /// 🖐️ Air Gestures Holographic Control HUD
 ///
@@ -162,7 +163,7 @@ class _AirGesturesHudWidgetState extends State<AirGesturesHudWidget>
                             Positioned(
                               bottom: 8,
                               child: Text(
-                                _service.statusMessage,
+                                AppText.status(_service.statusMessage),
                                 style: const TextStyle(
                                   color: Colors.white70,
                                   fontFamily: 'monospace',

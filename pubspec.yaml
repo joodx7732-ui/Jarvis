@@ -1,5 +1,5 @@
 name: private_agent
-description: "A new Flutter project."
+description: "JARVIS — রুট-ভিত্তিক স্বায়ত্তশাসিত Android AI সহায়ক (Gemini API, বাংলা প্রাথমিক ভাষা)।"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -39,10 +39,10 @@ dependencies:
 
   # Networking
   http: ^1.4.0
-  audioplayers: ^6.5.1
 
   # Voice
   speech_to_text: ^7.4.0
+  flutter_tts: ^4.2.5
 
   # App management
   installed_apps: ^2.1.1
@@ -66,7 +66,6 @@ dependencies:
   # System control
   volume_controller: ^3.6.0
   screen_brightness: ^2.1.11
-  shizuku_api: ^1.2.2
 
   # Sharing
   share_plus: ^13.3.0

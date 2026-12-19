@@ -1,0 +1,358 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import 'app_localization.dart';
+import 'settings_service.dart';
+import 'voice_service.dart';
+
+enum GeminiLiveStatus { idle, connecting, listening, speaking, error }
+
+/// Dart-side controller for the native Gemini Live audio-to-audio session.
+///
+/// The native engine owns the WebSocket, continuous PCM microphone capture,
+/// AudioTrack playback and reconnection. This service only coordinates
+/// permissions/settings, exposes reactive state to the UI and guarantees the
+/// legacy SpeechRecognizer/TTS paths stay quiet while Live is active.
+class GeminiLiveVoiceService {
+  GeminiLiveVoiceService._() {
+    _events.receiveBroadcastStream().listen(
+      _onNativeEvent,
+      onError: (Object error, StackTrace stack) {
+        _sessionOpen = false;
+        _setStatus(GeminiLiveStatus.error);
+        errorMessage.value = AppText.t(
+          'Gemini Live ইভেন্ট চ্যানেল সংযোগ বিচ্ছিন্ন হয়েছে।',
+          'Gemini Live event channel was disconnected.',
+        );
+        unawaited(VoiceService.instance.setLiveVoiceActive(false));
+      },
+    );
+  }
+
+  static final GeminiLiveVoiceService instance = GeminiLiveVoiceService._();
+
+  static const MethodChannel _channel =
+      MethodChannel('com.privateagent/live_voice');
+  static const EventChannel _events =
+      EventChannel('com.privateagent/live_voice/events');
+
+  final ValueNotifier<GeminiLiveStatus> status =
+      ValueNotifier<GeminiLiveStatus>(GeminiLiveStatus.idle);
+  final ValueNotifier<String> userTranscript = ValueNotifier<String>('');
+  final ValueNotifier<String> assistantTranscript = ValueNotifier<String>('');
+  final ValueNotifier<String?> errorMessage = ValueNotifier<String?>(null);
+  final ValueNotifier<String?> statusDetail = ValueNotifier<String?>(null);
+
+  bool _starting = false;
+  bool _sessionOpen = false;
+  int _startEpoch = 0;
+
+  /// True while the native session exists (including reconnect attempts).
+  bool get isActive => _starting || _sessionOpen;
+  bool get isStarting => _starting;
+
+  bool get isListening => status.value == GeminiLiveStatus.listening;
+  bool get isSpeaking => status.value == GeminiLiveStatus.speaking;
+
+  Future<bool> _ensureMicPermission() async {
+    try {
+      if (await Permission.microphone.isGranted) return true;
+      final result = await Permission.microphone.request();
+      return result.isGranted;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String _systemInstruction() {
+    final activeLanguage = AppText.isEnglish
+        ? 'English'
+        : 'Bangla (Bengali)';
+    return '''
+You are JARVIS, the user's personal AI assistant on Android.
+You are speaking live by voice. Be concise, natural, warm and useful.
+Prefer short spoken replies unless the user explicitly asks for depth.
+Understand both Bangla and English, including mixed Bangla-English speech.
+Primary reply language: $activeLanguage.
+Do not read out markdown, code fences, URLs or bullet symbols unless needed.
+Never invent device actions you cannot actually perform.
+${AppText.responseLanguageRule}''';
+  }
+
+  /// Starts the real Gemini Live audio-to-audio session.
+  Future<bool> startLiveVoice() async {
+    if (_starting || _sessionOpen) return false;
+    _starting = true;
+    final epoch = ++_startEpoch;
+    try {
+      final settings = SettingsService.instance;
+      final key = settings.apiKey.trim();
+      if (key.isEmpty) {
+        _sessionOpen = false;
+        _setError(
+          AppText.t(
+            'Settings-এ একটি Gemini API key যোগ করুন।',
+            'Add a Gemini API key in Settings.',
+          ),
+        );
+        return false;
+      }
+
+      if (!await _ensureMicPermission()) {
+        _sessionOpen = false;
+        if (epoch == _startEpoch) {
+          _setError(
+            AppText.t(
+              'Live Voice-এর জন্য মাইক্রোফোন অনুমতি প্রয়োজন।',
+              'Microphone permission is required for Live Voice.',
+            ),
+          );
+        }
+        return false;
+      }
+      // Backgrounding / stop during the permission dialog cancels this start.
+      if (epoch != _startEpoch) return false;
+
+      // Stop legacy SpeechRecognizer + any active TTS before opening the mic.
+      await VoiceService.instance.setLiveVoiceActive(true);
+      if (epoch != _startEpoch) {
+        await VoiceService.instance.setLiveVoiceActive(false);
+        return false;
+      }
+
+      _userClear();
+      errorMessage.value = null;
+      statusDetail.value = null;
+      _sessionOpen = true;
+      _setStatus(GeminiLiveStatus.connecting);
+      statusDetail.value = AppText.t(
+        'Gemini Live-এর সাথে সংযোগ হচ্ছে…',
+        'Connecting to Gemini Live…',
+      );
+
+      final languages = <String>[];
+      final primary = settings.speechLocale.trim();
+      if (primary.isNotEmpty) languages.add(primary);
+      if (!languages.contains('en-IN')) languages.add('en-IN');
+
+      final started = await _channel.invokeMethod<bool>(
+            'startLiveSession',
+            {
+              'apiKey': key,
+              'voice': settings.geminiTtsVoice,
+              'languageCodes': languages,
+              'systemInstruction': _systemInstruction(),
+            },
+          ) ??
+          false;
+
+      if (epoch != _startEpoch) {
+        _sessionOpen = false;
+        try {
+          await _channel.invokeMethod('stopLiveSession', {
+            'reason': 'start cancelled',
+          });
+        } catch (_) {}
+        await VoiceService.instance.setLiveVoiceActive(false);
+        return false;
+      }
+      if (!started) {
+        _sessionOpen = false;
+        if (status.value != GeminiLiveStatus.error) {
+          _setStatus(GeminiLiveStatus.idle);
+        }
+        statusDetail.value = null;
+        await VoiceService.instance.setLiveVoiceActive(false);
+        return false;
+      }
+      return true;
+    } on PlatformException catch (e) {
+      _sessionOpen = false;
+      if (epoch == _startEpoch) {
+        _setError(
+          AppText.t(
+            'Gemini Live চালু করা যায়নি: ${e.message ?? e.code}',
+            'Could not start Gemini Live: ${e.message ?? e.code}',
+          ),
+        );
+      }
+      await VoiceService.instance.setLiveVoiceActive(false);
+      return false;
+    } catch (e) {
+      _sessionOpen = false;
+      if (epoch == _startEpoch) {
+        _setError(
+          AppText.t(
+            'Gemini Live চালু করা যায়নি। আবার চেষ্টা করুন।',
+            'Could not start Gemini Live. Please try again.',
+          ),
+        );
+      }
+      await VoiceService.instance.setLiveVoiceActive(false);
+      return false;
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> stopLiveVoice({String reason = 'user stopped'}) async {
+    _startEpoch++;
+    try {
+      await _channel.invokeMethod('stopLiveSession', {'reason': reason});
+    } catch (_) {
+      // Native side may already be gone after activity/lifecycle teardown.
+    }
+    _sessionOpen = false;
+    errorMessage.value = null;
+    statusDetail.value = null;
+    _setStatus(GeminiLiveStatus.idle);
+    await VoiceService.instance.setLiveVoiceActive(false);
+  }
+
+  /// Called by the app lifecycle observer on pause/stop/detached.
+  Future<void> handleAppBackgrounded() async {
+    if (!isActive) return;
+    await stopLiveVoice(reason: 'app backgrounded');
+  }
+
+  void _onNativeEvent(dynamic raw) {
+    if (raw is! Map) return;
+    final event = Map<String, dynamic>.from(raw);
+    final type = (event['type'] ?? '').toString();
+    switch (type) {
+      case 'connecting':
+        if (!_sessionOpen) break;
+        errorMessage.value = null;
+        _setStatus(GeminiLiveStatus.connecting);
+        final attempt = (event['attempt'] as num?)?.toInt() ?? 1;
+        final retry = (event['retry'] as num?)?.toInt() ?? 0;
+        statusDetail.value = attempt > 1 || retry > 0
+            ? AppText.t(
+                'পুনরায় সংযোগ হচ্ছে… ($attempt)',
+                'Reconnecting… ($attempt)',
+              )
+            : AppText.t(
+                'Gemini Live-এর সাথে সংযোগ হচ্ছে…',
+                'Connecting to Gemini Live…',
+              );
+        break;
+      case 'connected':
+        if (!_sessionOpen) break;
+        errorMessage.value = null;
+        statusDetail.value = null;
+        _setStatus(GeminiLiveStatus.listening);
+        break;
+      case 'listening':
+        if (_sessionOpen && (event['active'] == null || event['active'] == true)) {
+          _setStatus(GeminiLiveStatus.listening);
+        }
+        break;
+      case 'audioStarted':
+        if (_sessionOpen) _setStatus(GeminiLiveStatus.speaking);
+        break;
+      case 'userTranscript':
+        final text = (event['text'] ?? '').toString();
+        if (text.isNotEmpty) userTranscript.value = text;
+        break;
+      case 'assistantTranscript':
+        final text = (event['text'] ?? '').toString();
+        if (text.isNotEmpty) assistantTranscript.value = text;
+        break;
+      case 'turnComplete':
+        // Final transcript chunks already arrived via userTranscript/
+        // assistantTranscript; do not overwrite a newer turn's partial text.
+        if (_sessionOpen) _setStatus(GeminiLiveStatus.listening);
+        break;
+      case 'disconnected':
+        final willReconnect = event['willReconnect'] == true;
+        final reason = (event['reason'] ?? '').toString();
+        if (willReconnect) {
+          if (!_sessionOpen) break;
+          _setStatus(GeminiLiveStatus.connecting);
+          final retry = (event['retry'] as num?)?.toInt() ?? 0;
+          statusDetail.value = retry > 0
+              ? AppText.t(
+                  'পুনরায় সংযোগ হচ্ছে… ($retry)',
+                  'Reconnecting… ($retry)',
+                )
+              : AppText.t(
+                  'সংযোগ পুনঃস্থাপন হচ্ছে…',
+                  'Restoring connection…',
+                );
+          if (reason.isNotEmpty) {
+            debugPrint('[GeminiLive] reconnect: $reason');
+          }
+        } else {
+          if (!_sessionOpen) break;
+          _sessionOpen = false;
+          statusDetail.value = null;
+          if (status.value != GeminiLiveStatus.error) {
+            _setStatus(GeminiLiveStatus.idle);
+          }
+          unawaited(VoiceService.instance.setLiveVoiceActive(false));
+        }
+        break;
+      case 'error':
+        if (!_sessionOpen) break;
+        _sessionOpen = false;
+        final code = (event['code'] ?? '').toString();
+        final message = (event['message'] ?? '').toString();
+        _setError(_localizedError(code, message));
+        unawaited(VoiceService.instance.setLiveVoiceActive(false));
+        break;
+    }
+  }
+
+  void _setStatus(GeminiLiveStatus next) {
+    if (status.value != next) status.value = next;
+  }
+
+  void _setError(String message) {
+    errorMessage.value = message;
+    _setStatus(GeminiLiveStatus.error);
+  }
+
+  void _userClear() {
+    userTranscript.value = '';
+    assistantTranscript.value = '';
+  }
+
+  String _localizedError(String code, String raw) {
+    final message = raw.trim();
+    if (AppText.isEnglish) {
+      if (message.isNotEmpty) return message;
+      return 'Gemini Live disconnected. Please try again.';
+    }
+    final lower = message.toLowerCase();
+    switch (code) {
+      case 'AUTH':
+        return 'Settings-এ একটি বৈধ Gemini API key যোগ করুন।';
+      case 'PERMISSION':
+        return 'Live Voice-এর জন্য মাইক্রোফোন অনুমতি প্রয়োজন।';
+      case 'AUDIO':
+        return 'মাইক্রোফোন ব্যবহার করা যাচ্ছে না। অন্য অ্যাপ মাইক ব্যবহার করছে কি না দেখুন।';
+      case 'NETWORK':
+      case 'CONNECTION':
+        if (lower.contains('rate limit') || lower.contains('quota')) {
+          return 'Gemini Live অনুরোধের সীমা পূর্ণ হয়েছে। কিছুক্ষণ পরে চেষ্টা করুন।';
+        }
+        if (lower.contains('api key') || lower.contains('permission')) {
+          return 'Gemini API key গ্রহণ করা হয়নি। Settings-এ key পরীক্ষা করুন।';
+        }
+        return 'Gemini Live-এর সাথে সংযোগ ব্যর্থ হয়েছে। নেটওয়ার্ক ও API key পরীক্ষা করুন।';
+      case 'SERVER':
+        if (lower.contains('rate limit') || lower.contains('quota')) {
+          return 'Gemini Live অনুরোধের সীমা পূর্ণ হয়েছে। কিছুক্ষণ পরে চেষ্টা করুন।';
+        }
+        if (lower.contains('rejected') || lower.contains('invalid')) {
+          return 'Gemini Live অনুরোধ গ্রহণ করেনি। API key ও মডেল সেটিং পরীক্ষা করুন।';
+        }
+        return 'Gemini Live সার্ভারে ত্রুটি হয়েছে। আবার চেষ্টা করুন।';
+      default:
+        return 'Gemini Live সংযোগ বিচ্ছিন্ন হয়েছে। আবার চেষ্টা করুন।';
+    }
+  }
+}

@@ -30,7 +30,7 @@ class JarvisToolsService {
   static final JarvisToolsService instance = JarvisToolsService._();
 
   static const MethodChannel _channel =
-      MethodChannel('com.privateagent/accessibility');
+      MethodChannel('com.privateagent/native');
 
   final http.Client _client = http.Client();
 
@@ -403,7 +403,7 @@ class JarvisToolsService {
     final battery = await getBatteryStatus();
     final volume = await SystemControlService.instance.getVolume();
     final brightness = await SystemControlService.instance.getBrightness();
-    final serviceOn = await ScreenAutomationService.instance.isServiceEnabled();
+    final serviceOn = await ScreenAutomationService.instance.isRootReady();
 
     final battLevel = battery['level'] as int;
     final isCharging = battery['isCharging'] as bool;

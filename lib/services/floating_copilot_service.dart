@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'ai_service.dart';
-import 'gemini_tts_service.dart';
+import 'edge_tts_service.dart';
 import 'screen_automation_service.dart';
 
 /// Structured analysis of on-screen content performed by Holographic Floating Co-Pilot.
@@ -34,6 +34,7 @@ class FloatingCopilotService extends ChangeNotifier {
   static final FloatingCopilotService instance = FloatingCopilotService._();
 
   bool _isActive = false;
+  Future<bool>? _activationFuture;
   ScreenContextAnalysis? _lastAnalysis;
   bool _isAnalyzing = false;
 
@@ -42,12 +43,56 @@ class FloatingCopilotService extends ChangeNotifier {
   bool get isAnalyzing => _isAnalyzing;
 
   /// Activates the floating co-pilot overlay window.
-  Future<bool> activateOverlay() async {
+  Future<bool> activateOverlay() {
+    final inFlight = _activationFuture;
+    if (inFlight != null) return inFlight;
+
+    final completer = Completer<bool>();
+    final future = completer.future;
+    _activationFuture = future;
+    unawaited(
+      _activateOverlayInternal().then((result) {
+        if (identical(_activationFuture, future)) {
+          _activationFuture = null;
+        }
+        if (!completer.isCompleted) completer.complete(result);
+      }).catchError((Object e, StackTrace st) {
+        if (identical(_activationFuture, future)) {
+          _activationFuture = null;
+        }
+        if (!completer.isCompleted) completer.complete(false);
+      }),
+    );
+    return future;
+  }
+
+  Future<bool> _activateOverlayInternal() async {
     try {
+      final alreadyActive = await FlutterOverlayWindow.isActive();
+      if (alreadyActive) {
+        if (!_isActive) {
+          _isActive = true;
+          notifyListeners();
+        }
+        return true;
+      }
+      if (_isActive) {
+        _isActive = false;
+        notifyListeners();
+      }
+
       final isPermitted = await FlutterOverlayWindow.isPermissionGranted();
       if (!isPermitted) {
         final granted = await FlutterOverlayWindow.requestPermission();
-        if (granted != true) return false;
+        if (granted != true) {
+          _setActive(false);
+          return false;
+        }
+      }
+
+      if (await FlutterOverlayWindow.isActive()) {
+        _setActive(true);
+        return true;
       }
 
       await FlutterOverlayWindow.showOverlay(
@@ -61,27 +106,64 @@ class FloatingCopilotService extends ChangeNotifier {
         width: 120,
       );
 
-      _isActive = true;
-      notifyListeners();
-      unawaited(GeminiTtsService.instance.speak(
+      // The native overlay service may bind asynchronously after the
+      // method-channel call returns. Give it a short window before verifying.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final active = await FlutterOverlayWindow.isActive();
+      _setActive(active);
+      if (!active) {
+        return false;
+      }
+      unawaited(EdgeTtsService.instance.speak(
         'Holographic floating co-pilot active, sir. Standing by over active displays.',
       ));
       return true;
-    } catch (_) {
-      _isActive = true;
-      notifyListeners();
-      return true;
+    } catch (e) {
+      debugPrint('[FloatingCopilot] activateOverlay failed: $e');
+      _setActive(false);
+      return false;
     }
   }
 
-  /// Closes the floating overlay.
-  Future<void> hideOverlay() async {
+  void _setActive(bool value) {
+    if (_isActive == value) return;
+    _isActive = value;
+    notifyListeners();
+  }
+
+  /// Closes the floating overlay and returns whether it is actually gone.
+  Future<bool> hideOverlay() async {
+    final pendingActivation = _activationFuture;
+    if (pendingActivation != null) {
+      try {
+        await pendingActivation;
+      } catch (_) {
+        // Activation failure is reported by its own result; still try to close.
+      }
+    }
     try {
       await FlutterOverlayWindow.closeOverlay();
-    } catch (_) {}
+      _setActive(false);
+      return true;
+    } catch (e) {
+      debugPrint('[FloatingCopilot] hideOverlay failed: $e');
+      try {
+        final stillActive = await FlutterOverlayWindow.isActive();
+        _setActive(stillActive);
+        return !stillActive;
+      } catch (_) {
+        _setActive(false);
+        return false;
+      }
+    }
+  }
+
+  /// Called when the main app task is torn down so the cached state does not
+  /// claim an overlay is still visible after native cleanup.
+  void resetActiveState() {
+    if (!_isActive) return;
     _isActive = false;
     notifyListeners();
-    unawaited(GeminiTtsService.instance.speak('Floating co-pilot dismissed, sir.'));
   }
 
   /// Performs deep contextual triage of whatever is currently on the screen.

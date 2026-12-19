@@ -1,15 +1,16 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 
+import '../../services/app_localization.dart';
 import '../../services/personality_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/telegram_service.dart';
 import '../../widgets/glass_widgets.dart';
+import 'gemini_settings_screen.dart';
 import 'jarvis_settings_screen.dart';
 import 'permissions_screen.dart';
 
-/// Next-Generation Liquid Glass Settings Screen.
-/// Clean, executive grouped hierarchy with frosted glass translucency and modern controls.
+/// Liquid Glass সেটিংস স্ক্রিন — বাংলা প্রাথমিক ভাষা।
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -21,48 +22,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _settings = SettingsService.instance;
   final _telegram = TelegramService.instance;
 
-  late final TextEditingController _baseUrlController;
-  late final TextEditingController _apiKeyController;
-  late final TextEditingController _modelController;
   late final TextEditingController _tokenController;
   late final TextEditingController _chatsController;
 
-  bool _obscureKey = true;
   bool _obscureToken = true;
-
-  bool get _isBn => _settings.appLanguage == 'bn';
-  String _lang(String bn, String en) => _isBn ? bn : en;
-
-  String _lastSyncedProvider = '';
 
   @override
   void initState() {
     super.initState();
-    _baseUrlController = TextEditingController(text: _settings.baseUrl);
-    _apiKeyController = TextEditingController(text: _settings.apiKey);
-    _modelController = TextEditingController(text: _settings.model);
     _tokenController = TextEditingController(text: _settings.telegramToken);
     _chatsController =
         TextEditingController(text: _settings.telegramAllowedChats.join(', '));
-    _lastSyncedProvider = _settings.provider;
 
     PersonalityService.instance.init().then((_) {
       if (mounted) setState(() {});
     });
 
-    for (final c in [
-      _baseUrlController,
-      _apiKeyController,
-      _modelController,
-    ]) {
-      c.addListener(_onAiFieldChanged);
-    }
-    for (final c in [
-      _tokenController,
-      _chatsController,
-    ]) {
-      c.addListener(_onTelegramFieldChanged);
-    }
+    _tokenController.addListener(_onTelegramFieldChanged);
+    _chatsController.addListener(_onTelegramFieldChanged);
     _settings.addListener(_onSettingsChanged);
     _telegram.addListener(_onTelegramChanged);
     PersonalityService.instance.addListener(_onServiceChanged);
@@ -73,35 +50,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _settings.removeListener(_onSettingsChanged);
     _telegram.removeListener(_onTelegramChanged);
     PersonalityService.instance.removeListener(_onServiceChanged);
-    for (final c in [
-      _baseUrlController,
-      _apiKeyController,
-      _modelController,
-    ]) {
-      c.removeListener(_onAiFieldChanged);
-    }
-    for (final c in [
-      _tokenController,
-      _chatsController,
-    ]) {
-      c.removeListener(_onTelegramFieldChanged);
-    }
-    _baseUrlController.dispose();
-    _apiKeyController.dispose();
-    _modelController.dispose();
+    _tokenController.removeListener(_onTelegramFieldChanged);
+    _chatsController.removeListener(_onTelegramFieldChanged);
     _tokenController.dispose();
     _chatsController.dispose();
     super.dispose();
   }
 
   void _onSettingsChanged() {
-    if (!mounted) return;
-    if (_settings.provider != _lastSyncedProvider) {
-      _lastSyncedProvider = _settings.provider;
-      _baseUrlController.text = _settings.baseUrl;
-      _modelController.text = _settings.model;
-    }
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   void _onTelegramChanged() {
@@ -112,18 +69,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() {});
   }
 
-  void _onAiFieldChanged() {
-    if (mounted) setState(() {});
-  }
-
   void _onTelegramFieldChanged() {
     if (mounted) setState(() {});
   }
-
-  bool get _aiDirty =>
-      _baseUrlController.text.trim() != _settings.baseUrl ||
-      _apiKeyController.text.trim() != _settings.apiKey ||
-      _modelController.text.trim() != _settings.model;
 
   bool get _telegramDirty =>
       _tokenController.text.trim() != _settings.telegramToken ||
@@ -146,35 +94,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: const Row(
+          content: Row(
             children: [
               Icon(Icons.check_circle_outline, color: Colors.greenAccent, size: 20),
               SizedBox(width: 10),
-              Text('Telegram configuration saved & reloaded'),
-            ],
-          ),
-          duration: const Duration(seconds: 2),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-      );
-  }
-
-  Future<void> _saveAiSettings() async {
-    await _settings.setBaseUrl(_baseUrlController.text);
-    await _settings.setApiKey(_apiKeyController.text);
-    await _settings.setModel(_modelController.text);
-    if (!mounted) return;
-    setState(() {});
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: const Row(
-            children: [
-              Icon(Icons.check_circle_outline, color: Colors.greenAccent, size: 20),
-              SizedBox(width: 10),
-              Text('AI provider settings saved successfully'),
+              Text(context.t('টেলিগ্রাম সেটিংস সংরক্ষিত ও পুনরায় লোড হয়েছে',
+                  'Telegram settings saved and reloaded')),
             ],
           ),
           duration: const Duration(seconds: 2),
@@ -190,8 +115,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       extendBodyBehindAppBar: true,
       appBar: AppBar(
         title: Text(
-          _lang('সেটিংস', 'Settings'),
-          style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3),
+          context.t('সেটিংস', 'Settings'),
+          style: const TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3),
         ),
         backgroundColor: Colors.transparent,
         elevation: 0,
@@ -208,7 +133,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       body: Stack(
         children: [
-          // Ambient background glow
           Positioned(
             top: 40,
             right: -40,
@@ -247,19 +171,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
               children: [
+                _sectionHeader(
+                  icon: Icons.language_rounded,
+                  title: context.t('ভাষা', 'Language'),
+                  color: Colors.tealAccent,
+                ),
                 _languageCard(),
                 const SizedBox(height: 22),
+
                 _sectionHeader(
                   icon: Icons.psychology_rounded,
-                  title: _lang('কৃত্রিম বুদ্ধিমত্তা', 'AI Intelligence Engine'),
+                  title: context.t('AI ইঞ্জিন — Gemini', 'AI engine — Gemini'),
                   color: const Color(0xFF818CF8),
                 ),
-                _aiProviderCard(),
+                _geminiCard(),
                 const SizedBox(height: 22),
 
                 _sectionHeader(
                   icon: Icons.shield_rounded,
-                  title: _lang('জার্ভিস মূল ব্যবস্থা', 'Autonomous J.A.R.V.I.S. Core'),
+                  title: context.t('স্বায়ত্তশাসিত J.A.R.V.I.S. কোর', 'Autonomous J.A.R.V.I.S. core'),
                   color: const Color(0xFF00E5FF),
                 ),
                 _jarvisCard(),
@@ -267,7 +197,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 _sectionHeader(
                   icon: Icons.security_rounded,
-                  title: _lang('অনুমতি ও নোটিফিকেশন', 'Permissions & Telemetry Inboxes'),
+                  title: context.t('পারমিশন ও ইনবক্স', 'Permissions & inbox'),
                   color: const Color(0xFF38BDF8),
                 ),
                 _permissionsCard(),
@@ -275,7 +205,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 _sectionHeader(
                   icon: Icons.smart_toy_rounded,
-                  title: _lang('ফোন নিয়ন্ত্রণ', 'Device Automation Agent'),
+                  title: context.t('ডিভাইস অটোমেশন এজেন্ট', 'Device automation agent'),
                   color: const Color(0xFFA78BFA),
                 ),
                 _agentCard(),
@@ -283,7 +213,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 _sectionHeader(
                   icon: Icons.send_rounded,
-                  title: _lang('টেলিগ্রাম সংযোগ', 'Telegram Remote Bridge'),
+                  title: context.t('টেলিগ্রাম রিমোট ব্রিজ', 'Telegram remote bridge'),
                   color: const Color(0xFF0EA5E9),
                 ),
                 _telegramCard(),
@@ -291,58 +221,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 _sectionHeader(
                   icon: Icons.palette_outlined,
-                  title: _lang('চেহারা ও থিম', 'Appearance & Visual Theme'),
+                  title: context.t('অ্যাপিয়ারেন্স ও থিম', 'Appearance & theme'),
                   color: const Color(0xFFF472B6),
                 ),
                 _appearanceCard(),
               ],
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _languageCard() {
-    const languages = <String, String>{
-      'bn': 'বাংলা',
-      'en': 'English',
-      'hi': 'हिन्दी',
-      'es': 'Español',
-      'fr': 'Français',
-      'de': 'Deutsch',
-      'ja': '日本語',
-      'ar': 'العربية',
-    };
-    return GlassCard(
-      borderRadius: 22,
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('অ্যাপের ভাষা',
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 6),
-          Text(
-            'ডিফল্ট ভাষা বাংলা। চাইলে নিজের পছন্দের ভাষা বেছে নাও।',
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            value: _settings.appLanguage,
-            decoration: const InputDecoration(
-              labelText: 'Language / ভাষা',
-              border: OutlineInputBorder(),
-            ),
-            items: languages.entries
-                .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
-                .toList(),
-            onChanged: (value) {
-              if (value != null) _settings.setAppLanguage(value);
-            },
           ),
         ],
       ),
@@ -381,131 +265,120 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _aiProviderCard() {
+  Widget _geminiCard() {
+    final hasKey = _settings.hasApiKey;
+    final persisted = _settings.isApiKeyPersisted;
     return GlassCard(
       borderRadius: 22,
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            _lang('এআই মডেল নির্বাচন', 'Model Provider Preset'),
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+      padding: EdgeInsets.zero,
+      borderColor: const Color(0xFF818CF8).withValues(alpha: 0.35),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(22),
+        onTap: () {
+          Navigator.of(context)
+              .push(
+                MaterialPageRoute(builder: (_) => const GeminiSettingsScreen()),
+              )
+              .then((_) => setState(() {}));
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (final entry in SettingsService.providers.entries)
-                GlassPill(
-                  label: entry.value.label,
-                  isSelected: _settings.provider == entry.key,
-                  onTap: () => _settings.setProvider(entry.key),
-                ),
+              Row(
+                children: [
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF818CF8).withValues(alpha: 0.15),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: const Color(0xFF818CF8).withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.auto_awesome_rounded,
+                      color: Color(0xFF818CF8),
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          context.t('Google Gemini কনফিগারেশন',
+                              'Google Gemini configuration'),
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          persisted
+                              ? context.t(
+                                  'API কী সংরক্ষিত আছে — ট্যাপ করে মডেল ও কী বদলান',
+                                  'API key saved — tap to change the key or model')
+                              : (hasKey
+                                  ? context.t(
+                                      'API কী শুধু এই সেশনে আছে — সংরক্ষণ করতে ট্যাপ করুন',
+                                      'API key is session-only — tap to save it')
+                                  : context.t(
+                                      'API কী যোগ করুন — সব AI ফিচার Gemini ব্যবহার করে',
+                                      'Add an API key — all AI features use Gemini')),
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  const Icon(
+                    Icons.arrow_forward_ios_rounded,
+                    size: 16,
+                    color: Color(0xFF818CF8),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  GlassPill(
+                    icon: Icon(
+                      persisted
+                          ? Icons.verified_user_rounded
+                          : (hasKey
+                              ? Icons.warning_amber_rounded
+                              : Icons.key_off_rounded),
+                      size: 13,
+                      color: persisted ? Colors.greenAccent : Colors.amberAccent,
+                    ),
+                    label: persisted
+                        ? context.t('কী সংরক্ষিত', 'Key saved')
+                        : (hasKey
+                            ? context.t('সংরক্ষিত নয়', 'Not saved')
+                            : context.t('কী নেই', 'No key')),
+                    color: persisted ? Colors.greenAccent : Colors.amberAccent,
+                  ),
+                  GlassPill(
+                    icon: const Icon(Icons.memory_rounded,
+                        size: 13, color: Color(0xFF818CF8)),
+                    label: _settings.geminiModel,
+                    color: const Color(0xFF818CF8),
+                  ),
+                ],
+              ),
             ],
           ),
-          const SizedBox(height: 18),
-          GlassTextField(
-            controller: _baseUrlController,
-            labelText: _lang('বেস ইউআরএল', 'Base URL'),
-            hintText: 'https://api.example.com/v1',
-            prefixIcon: const Icon(Icons.link_rounded, size: 20),
-            keyboardType: TextInputType.url,
-          ),
-          const SizedBox(height: 12),
-          GlassTextField(
-            controller: _apiKeyController,
-            labelText: _lang('এপিআই কী', 'API key'),
-            obscureText: _obscureKey,
-            prefixIcon: const Icon(Icons.vpn_key_outlined, size: 20),
-            suffixIcon: IconButton(
-              icon: Icon(
-                _obscureKey ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-                size: 20,
-              ),
-              onPressed: () => setState(() => _obscureKey = !_obscureKey),
-            ),
-          ),
-          const SizedBox(height: 12),
-          GlassTextField(
-            controller: _modelController,
-            labelText: _lang('মডেল', 'Model'),
-            hintText: 'deepseek-chat',
-            prefixIcon: const Icon(Icons.psychology_outlined, size: 20),
-          ),
-          const SizedBox(height: 12),
-
-          const SizedBox(height: 6),
-          Text(
-            'Speech generation uses Gemini 3.8 Flash-Lite TTS only. No Edge or device TTS fallback.',
-            style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 16),
-          // Save button with liquid glass styling
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: ElevatedButton.icon(
-              onPressed: _aiDirty ? _saveAiSettings : null,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: _aiDirty
-                    ? const Color(0xFF6366F1)
-                    : Theme.of(context).colorScheme.surfaceContainerHighest,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                elevation: _aiDirty ? 4 : 0,
-              ),
-              icon: Icon(
-                _aiDirty ? Icons.save_rounded : Icons.check_circle_outline,
-                size: 18,
-              ),
-              label: Text(
-                _aiDirty ? 'Save changes' : 'Saved',
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
-              ),
-            ),
-          ),
-          if (_aiDirty)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Center(
-                child: Text(
-                  'Unsaved changes — tap Save to persist your API key and model.',
-                  style: TextStyle(fontSize: 11.5, color: Colors.amber),
-                ),
-              ),
-            ),
-          const SizedBox(height: 14),
-          const Divider(height: 1),
-          const SizedBox(height: 10),
-          GlassSwitchTile(
-            title: 'Send system prompt',
-            subtitle: 'Recommended — teaches model precise phone action schema',
-            icon: Icons.code_rounded,
-            value: _settings.useSystemPrompt,
-            onChanged: (v) => _settings.setUseSystemPrompt(v),
-          ),
-          const SizedBox(height: 6),
-          GlassSliderRow(
-            label: 'Temperature (Creativity)',
-            value: _settings.temperature,
-            min: 0,
-            max: 2,
-            divisions: 20,
-            displayValue: _settings.temperature.toStringAsFixed(1),
-            onChanged: (v) => _settings.setTemperature(v),
-          ),
-          GlassSliderRow(
-            label: 'Max Response Tokens',
-            value: _settings.maxTokens.toDouble(),
-            min: 256,
-            max: 4096,
-            divisions: 15,
-            displayValue: _settings.maxTokens.toString(),
-            onChanged: (v) => _settings.setMaxTokens(v.round()),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -516,7 +389,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final persona = PersonalityService.instance.archetype.name.toUpperCase();
     final voice = _settings.jarvisNeuralVoice.split('-').length > 2
         ? _settings.jarvisNeuralVoice.split('-')[2].replaceAll('Neural', '')
-        : 'Ryan';
+        : 'Nabanita';
 
     return GlassCard(
       borderRadius: 22,
@@ -567,7 +440,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       children: [
                         Row(
                           children: [
-                            const Text(
+                            Text(
                               'J.A.R.V.I.S.',
                               style: TextStyle(
                                 fontSize: 16.5,
@@ -595,7 +468,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                               ),
                               child: Text(
-                                isAlwaysOn ? 'ALWAYS-ON ACTIVE' : 'STANDBY',
+                                isAlwaysOn
+                                    ? context.t('সর্বদা সক্রিয়', 'Always on')
+                                    : context.t('স্ট্যান্ডবাই', 'Standby'),
                                 style: TextStyle(
                                   fontSize: 9.5,
                                   fontWeight: FontWeight.w800,
@@ -610,7 +485,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          'Always-on ears, studio neural voice, personality, workflows & memory',
+                          context.t('সর্বদা-শ্রবণ, নিউরাল ভয়েস, পার্সোনালিটি, ওয়ার্কফ্লো ও মেমোরি',
+                            'Always-on listening, neural voice, personality, workflows and memory'),
                           style: TextStyle(
                             color: theme.colorScheme.onSurfaceVariant,
                             fontSize: 12,
@@ -633,18 +509,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 runSpacing: 6,
                 children: [
                   GlassPill(
-                    icon: const Icon(Icons.mic_rounded, size: 13, color: Color(0xFF00E5FF)),
-                    label: isAlwaysOn ? 'Hands-Free Receptors' : 'Tap to Talk',
+                    icon: const Icon(Icons.mic_rounded,
+                        size: 13, color: Color(0xFF00E5FF)),
+                    label: isAlwaysOn
+                        ? context.t('হ্যান্ডস-ফ্রি', 'Hands-free')
+                        : context.t('ট্যাপ করে বলুন', 'Tap to talk'),
                     color: const Color(0xFF00E5FF),
                   ),
                   GlassPill(
-                    icon: const Icon(Icons.record_voice_over_rounded, size: 13, color: Color(0xFFFFD700)),
-                    label: '$voice Studio Voice',
+                    icon: const Icon(Icons.record_voice_over_rounded,
+                        size: 13, color: Color(0xFFFFD700)),
+                    label: context.t('$voice ভয়েস', '$voice voice'),
                     color: const Color(0xFFFFD700),
                   ),
                   GlassPill(
-                    icon: const Icon(Icons.psychology_outlined, size: 13, color: Color(0xFFBA68C8)),
-                    label: '$persona Tone',
+                    icon: const Icon(Icons.psychology_outlined,
+                        size: 13, color: Color(0xFFBA68C8)),
+                    label: context.t('$persona টোন', '$persona tone'),
                     color: const Color(0xFFBA68C8),
                   ),
                 ],
@@ -695,8 +576,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'App Permissions & Inboxes',
+                        Text(
+                          context.t('অ্যাপ পারমিশন ও ইনবক্স',
+                              'App permissions & inbox'),
                           style: TextStyle(
                             fontSize: 15.5,
                             fontWeight: FontWeight.w700,
@@ -704,7 +586,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          'Microphone, SMS stream, Email inbox & Accessibility service',
+                          context.t('মাইক, এসএমএস, ইমেইল ইনবক্স ও রুট অ্যাক্সেস',
+                              'Mic, SMS, email inbox and root access'),
                           style: TextStyle(
                             color: Theme.of(context).colorScheme.onSurfaceVariant,
                             fontSize: 12,
@@ -717,33 +600,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Icon(
                     Icons.arrow_forward_ios_rounded,
                     size: 16,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+                    color: Theme.of(context)
+                        .colorScheme
+                        .onSurfaceVariant
+                        .withValues(alpha: 0.6),
                   ),
                 ],
               ),
               const SizedBox(height: 14),
-              const Wrap(
+              Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 children: [
                   GlassPill(
                     icon: Icon(Icons.sms_outlined, size: 13, color: Colors.blueAccent),
-                    label: 'SMS Inbox',
+                    label: context.t('এসএমএস', 'SMS'),
                     color: Colors.blueAccent,
                   ),
                   GlassPill(
-                    icon: Icon(Icons.mark_email_unread_outlined, size: 13, color: Colors.amber),
-                    label: 'Email Stream',
+                    icon: Icon(Icons.mark_email_unread_outlined,
+                        size: 13, color: Colors.amber),
+                    label: context.t('ইমেইল', 'Email'),
                     color: Colors.amber,
                   ),
                   GlassPill(
                     icon: Icon(Icons.mic_rounded, size: 13, color: Color(0xFF00E5FF)),
-                    label: 'Mic Receptor',
+                    label: context.t('মাইক', 'Mic'),
                     color: Color(0xFF00E5FF),
                   ),
                   GlassPill(
-                    icon: Icon(Icons.accessibility_new_rounded, size: 13, color: Color(0xFF818CF8)),
-                    label: 'Screen Touch',
+                    icon: Icon(Icons.developer_mode_rounded,
+                        size: 13, color: Color(0xFF818CF8)),
+                    label: context.t('রুট কন্ট্রোল', 'Root control'),
                     color: Color(0xFF818CF8),
                   ),
                 ],
@@ -762,34 +650,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(
         children: [
           GlassSliderRow(
-            label: 'Maximum Task Steps',
+            label: context.t('সর্বোচ্চ টাস্ক ধাপ', 'Max task steps'),
             value: _settings.maxSteps.toDouble(),
             min: 3,
             max: 40,
             divisions: 37,
-            displayValue: '${_settings.maxSteps} steps',
+            displayValue: context.t('${_settings.maxSteps} ধাপ', '${_settings.maxSteps} steps'),
             onChanged: (v) => _settings.setMaxSteps(v.round()),
           ),
           GlassSliderRow(
-            label: 'Step Delay Buffer',
+            label: context.t('ধাপের মধ্যে বিরতি', 'Delay between steps'),
             value: _settings.stepDelayMs.toDouble(),
             min: 200,
             max: 5000,
             divisions: 24,
-            displayValue: '${(_settings.stepDelayMs / 1000).toStringAsFixed(1)}s',
+            displayValue: context.t('${(_settings.stepDelayMs / 1000).toStringAsFixed(1)}সে',
+                '${(_settings.stepDelayMs / 1000).toStringAsFixed(1)}s'),
             onChanged: (v) => _settings.setStepDelayMs(v.round()),
           ),
           const SizedBox(height: 4),
           GlassSwitchTile(
-            title: 'Skill Memory (Macro Fast Replay)',
-            subtitle: 'Replay known sequences without invoking AI model',
+            title: context.t('স্কিল মেমোরি (ম্যাক্রো ফাস্ট রিপ্লে)',
+                'Skill memory (fast macro replay)'),
+            subtitle: context.t('জানা সিকোয়েন্স AI মডেল ছাড়াই রিপ্লে করে',
+                'Replays known sequences without an AI model'),
             icon: Icons.auto_awesome_rounded,
             value: _settings.skillsEnabled,
             onChanged: (v) => _settings.setSkillsEnabled(v),
           ),
           GlassSwitchTile(
-            title: 'Spoken Voice Feedback',
-            subtitle: 'Vocalize automation progress and task results aloud',
+            title: context.t('spoken ভয়েস ফিডব্যাক', 'Spoken voice feedback'),
+            subtitle: context.t('অটোমেশনের অগ্রগতি ও ফলাফল জোরে পড়ে',
+                'Reads automation progress and results aloud'),
             icon: Icons.record_voice_over_rounded,
             value: _settings.voiceFeedback,
             onChanged: (v) => _settings.setVoiceFeedback(v),
@@ -810,8 +702,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           GlassSwitchTile(
-            title: 'Enable Telegram Remote Bridge',
-            subtitle: running ? 'Bot actively polling for commands' : 'Bot service stopped',
+            title: context.t('টেলিগ্রাম রিমোট ব্রিজ চালু করুন',
+                'Enable Telegram remote bridge'),
+            subtitle: running
+                ? context.t('বট কমান্ডের অপেক্ষায় আছে', 'Bot is awaiting commands')
+                : context.t('বট সার্ভিস বন্ধ', 'Bot service is off'),
             icon: Icons.send_rounded,
             value: _settings.telegramEnabled,
             onChanged: (v) async {
@@ -826,12 +721,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 12),
           GlassTextField(
             controller: _tokenController,
-            labelText: 'Telegram Bot Token (from @BotFather)',
+            labelText: context.t('টেলিগ্রাম বট টোকেন (@BotFather)',
+                'Telegram bot token (@BotFather)'),
             obscureText: _obscureToken,
             prefixIcon: const Icon(Icons.key_outlined, size: 20),
             suffixIcon: IconButton(
               icon: Icon(
-                _obscureToken ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                _obscureToken
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
                 size: 20,
               ),
               onPressed: () => setState(() => _obscureToken = !_obscureToken),
@@ -840,8 +738,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 12),
           GlassTextField(
             controller: _chatsController,
-            labelText: 'Allowed Chat IDs',
-            hintText: 'Comma-separated (leave empty for auto-pairing)',
+            labelText: context.t('অনুমোদিত চ্যাট আইডি', 'Allowed chat IDs'),
+            hintText: context.t('কমা দিয়ে আলাদা (ফাঁকা রাখলে অটো-পেয়ারিং)',
+                'Comma-separated (leave empty for auto-pairing)'),
             prefixIcon: const Icon(Icons.group_outlined, size: 20),
           ),
           const SizedBox(height: 14),
@@ -855,7 +754,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? const Color(0xFF0EA5E9)
                     : Theme.of(context).colorScheme.surfaceContainerHighest,
                 foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape:
+                    RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 elevation: _telegramDirty ? 4 : 0,
               ),
               icon: Icon(
@@ -863,8 +763,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 size: 18,
               ),
               label: Text(
-                _telegramDirty ? 'Save Telegram settings' : 'Telegram saved',
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                _telegramDirty
+                    ? context.t('টেলিগ্রাম সেটিংস সংরক্ষণ', 'Save Telegram settings')
+                    : context.t('টেলিগ্রাম সংরক্ষিত', 'Telegram saved'),
+                style:
+                    const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
               ),
             ),
           ),
@@ -875,18 +778,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
               decoration: BoxDecoration(
                 color: Colors.greenAccent.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.35)),
+                border: Border.all(
+                    color: Colors.greenAccent.withValues(alpha: 0.35)),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.verified_user_rounded, size: 18, color: Colors.greenAccent),
+                  const Icon(Icons.verified_user_rounded,
+                      size: 18, color: Colors.greenAccent),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'Paired Owner Device',
+                        Text(
+                          context.t('পেয়ার করা মালিক ডিভাইস', 'Paired owner device'),
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
@@ -894,10 +799,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                         Text(
-                          'Chat ID: $owner',
+                          context.t('চ্যাট আইডি: $owner', 'Chat ID: $owner'),
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -907,21 +813,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextButton.styleFrom(
                       foregroundColor: Colors.redAccent,
                       backgroundColor: Colors.redAccent.withValues(alpha: 0.12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
                     ),
                     icon: const Icon(Icons.link_off_rounded, size: 15),
-                    label: const Text('Unpair', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                    label: Text(context.t('আনপেয়ার', 'Unpair'),
+                        style: TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 12)),
                     onPressed: () async {
                       await _settings.setTelegramOwnerChatId('');
                       if (!mounted) return;
                       setState(() {});
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
-                          content: const Text('Telegram owner pairing unlinked'),
+                          content: Text(context.t('টেলিগ্রাম পেয়ারিং বিচ্ছিন্ন হয়েছে',
+                              'Telegram pairing removed')),
                           duration: const Duration(seconds: 2),
                           behavior: SnackBarBehavior.floating,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
                         ),
                       );
                     },
@@ -935,18 +847,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
               decoration: BoxDecoration(
                 color: Colors.amberAccent.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.25)),
+                border: Border.all(
+                    color: Colors.amberAccent.withValues(alpha: 0.25)),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.link_outlined, size: 18, color: Colors.amberAccent),
+                  const Icon(Icons.link_outlined,
+                      size: 18, color: Colors.amberAccent),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'Status: Unpaired',
+                        Text(
+                          context.t('অবস্থা: আনপেয়ার্ড', 'Status: unpaired'),
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
@@ -954,10 +868,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                         Text(
-                          'Send /start or /pair to your bot in Telegram to auto-pair, or enter Chat IDs above.',
+                          context.t(
+                            'টেলিগ্রামে আপনার বটকে /start বা /pair পাঠিয়ে অটো-পেয়ার করুন, অথবা উপরে চ্যাট আইডি দিন।',
+                            'Send /start or /pair to your bot in Telegram to auto-pair, or enter a chat ID above.',
+                          ),
                           style: TextStyle(
                             fontSize: 11,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -971,6 +889,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Widget _languageCard() {
+    return GlassCard(
+      borderRadius: 22,
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            context.t('ইন্টারফেস ও কণ্ঠ ভাষা', 'Interface & voice language'),
+            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            context.t(
+              'UI, বাটন, নোটিফিকেশন, স্টেটমেন্ট, স্পিচ ইনপুট ও AI উত্তর একই ভাষায় থাকবে।',
+              'UI, buttons, notifications, status messages, speech input and AI replies stay in one language.',
+            ),
+            style: TextStyle(
+              fontSize: 11.5,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 12),
+          SegmentedButton<AppLanguage>(
+            segments: [
+              ButtonSegment(
+                value: AppLanguage.bengali,
+                label: Text(context.t('বাংলা', 'Bangla')),
+                icon: const Icon(Icons.translate_rounded, size: 16),
+              ),
+              ButtonSegment(
+                value: AppLanguage.english,
+                label: Text(context.t('ইংরেজি', 'English')),
+                icon: const Icon(Icons.language_rounded, size: 16),
+              ),
+            ],
+            selected: {_settings.language},
+            onSelectionChanged: (value) async {
+              await _settings.setLanguage(value.first);
+              if (!mounted) return;
+              setState(() {});
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _appearanceCard() {
     return GlassCard(
       borderRadius: 22,
@@ -978,8 +944,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Theme Preference',
+          Text(
+            context.t('থিম পছন্দ', 'Theme preference'),
             style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 12),
@@ -988,7 +954,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Expanded(
                 child: _themeOption(
                   mode: ThemeMode.system,
-                  label: 'System',
+                  label: context.t('সিস্টেম', 'System'),
                   icon: Icons.brightness_auto_rounded,
                 ),
               ),
@@ -996,7 +962,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Expanded(
                 child: _themeOption(
                   mode: ThemeMode.light,
-                  label: 'Light',
+                  label: context.t('লাইট', 'Light'),
                   icon: Icons.light_mode_rounded,
                 ),
               ),
@@ -1004,7 +970,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Expanded(
                 child: _themeOption(
                   mode: ThemeMode.dark,
-                  label: 'Dark',
+                  label: context.t('ডার্ক', 'Dark'),
                   icon: Icons.dark_mode_rounded,
                 ),
               ),
@@ -1045,7 +1011,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Icon(
               icon,
               size: 20,
-              color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+              color: isSelected
+                  ? theme.colorScheme.primary
+                  : theme.colorScheme.onSurfaceVariant,
             ),
             const SizedBox(height: 6),
             Text(
@@ -1053,7 +1021,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurface,
+                color: isSelected
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.onSurface,
               ),
             ),
           ],

@@ -1,13 +1,13 @@
 import 'dart:io' show Platform;
 
 import 'package:android_intent_plus/android_intent.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_contacts/flutter_contacts.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:screen_brightness/screen_brightness.dart';
-import 'package:shizuku_api/shizuku_api.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:volume_controller/volume_controller.dart';
+
+import 'screen_automation_service.dart';
 
 /// Lightweight contact projection for search results.
 class ContactHit {
@@ -18,7 +18,7 @@ class ContactHit {
 }
 
 /// Device-level controls: volume, brightness, alarms, contacts, dialer,
-/// local notifications, and optional Shizuku shell commands.
+/// local notifications. Privileged shell work goes through [RootService]. 
 class SystemControlService {
   SystemControlService._();
   static final SystemControlService instance = SystemControlService._();
@@ -26,7 +26,6 @@ class SystemControlService {
   final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
   bool _notificationsReady = false;
-  final ShizukuApi _shizuku = ShizukuApi();
 
   // ------------------------------------------------------------------
   // Volume
@@ -204,27 +203,6 @@ class SystemControlService {
   }
 
   // ------------------------------------------------------------------
-  // Shizuku (optional privileged shell)
-  // ------------------------------------------------------------------
-
-  /// Runs an ADB-shell-level command through Shizuku when it is installed,
-  /// running and has granted permission. Returns null when unavailable.
-  Future<String?> runShizukuCommand(String command) async {
-    try {
-      final running = await _shizuku.pingBinder() ?? false;
-      if (!running) return null;
-      var granted = await _shizuku.checkPermission() ?? false;
-      if (!granted) {
-        granted = await _shizuku.requestPermission() ?? false;
-      }
-      if (!granted) return null;
-      return await _shizuku.runCommand(command);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  // ------------------------------------------------------------------
   // Media & Screen Automation Controls
   // ------------------------------------------------------------------
 
@@ -257,9 +235,8 @@ class SystemControlService {
 
   Future<bool> takeScreenshot() async {
     try {
-      final res = await const MethodChannel('com.privateagent/accessibility')
-          .invokeMethod<bool>('takeScreenshot');
-      return res ?? false;
+      final shot = await ScreenAutomationService.instance.takeScreenshotBase64();
+      return shot != null && shot.isNotEmpty;
     } catch (_) {
       return false;
     }

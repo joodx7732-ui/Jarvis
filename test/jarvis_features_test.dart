@@ -519,11 +519,16 @@ void main() {
       expect(steps[1].action, 'click_text');
       expect(steps[1].params['text'], 'Search');
 
-      await recorder.startRecording('Play Workout Playlist');
-      expect(recorder.isRecording, isTrue);
-      expect(recorder.activeMacroGoal, 'Play Workout Playlist');
+      final started = await recorder.startRecording('Play Workout Playlist');
+      expect(started, isFalse);
+      expect(recorder.isRecording, isFalse);
+      expect(recorder.activeMacroGoal, isNull);
+      expect(recorder.lastError, MacroRecorderService.recordingUnavailableMessage);
 
-      final skill = await recorder.stopRecording(mockEvents: mockEvents);
+      final skill = await recorder.stopRecording(
+        mockEvents: mockEvents,
+        goal: 'Play Workout Playlist',
+      );
       expect(recorder.isRecording, isFalse);
       expect(skill, isNotNull);
       expect(skill!.goal, 'Play Workout Playlist');

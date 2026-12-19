@@ -1,40 +1,59 @@
 import 'package:flutter/services.dart';
 
 import '../models/screen_node.dart';
+import 'app_localization.dart';
+import 'root_service.dart';
 
-/// Thin, safe wrapper around the `com.privateagent/accessibility`
-/// MethodChannel implemented by `MainActivity` / `AgentAccessibilityService`.
+/// Root-backed screen control.
 ///
-/// Also owns the text formatting that turns the raw node list into a compact,
-/// LLM-friendly screen description (minimizing token usage).
+/// Previously this wrapped the Android Accessibility Service. It now talks to
+/// `com.privateagent/native`, which executes every action through the native
+/// [RootBridge] allowlist (`input tap/swipe/keyevent`, `uiautomator dump`,
+/// `screencap`). No Accessibility Service and no Shizuku are used.
+///
+/// Known limitations of the root backend (reported honestly, never faked):
+///  - UI dump needs `uiautomator`, which is missing on some OEM images and
+///    cannot read secure/lock screens.
+///  - Simple ASCII text uses `input text`; Bangla/Unicode, newlines and literal
+///    `%` use clipboard + paste, so the target field must stay focused.
+///  - Interactive macro *recording* required AccessibilityEvent capture and is
+///    therefore disabled.
 class ScreenAutomationService {
   ScreenAutomationService._();
   static final ScreenAutomationService instance = ScreenAutomationService._();
 
   static const MethodChannel _channel =
-      MethodChannel('com.privateagent/accessibility');
+      MethodChannel('com.privateagent/native');
 
   List<ScreenNode> _lastNodes = const [];
+  String? _lastError;
 
   /// Nodes from the most recent [dumpScreen] call (used to resolve
   /// `click_text` actions without re-dumping).
   List<ScreenNode> get lastNodes => _lastNodes;
 
+  /// Bangla description of the last limitation/error, when available.
+  String? get lastError => _lastError;
+
   // ------------------------------------------------------------------
-  // Service status / settings shortcuts
+  // Root status / settings shortcuts
   // ------------------------------------------------------------------
 
-  Future<bool> isServiceEnabled() async {
-    try {
-      final result = await _channel.invokeMethod<bool>('isServiceEnabled');
-      return result ?? false;
-    } catch (_) {
-      return false;
-    }
+  /// True when root is available for screen control.
+  Future<bool> isRootReady() async {
+    final available = await RootService.instance.isRootAvailable();
+    _lastError = available
+        ? null
+        : AppText.t('রুট (su) অ্যাক্সেস নেই। স্ক্রিন কন্ট্রোলের জন্য রুট প্রয়োজন।',
+            'Root (su) access unavailable. Root is required for screen control.');
+    return available;
   }
 
-  Future<void> openAccessibilitySettings() =>
-      _channel.invokeMethod<void>('openAccessibilitySettings');
+  /// Backward-compatible alias — no longer checks Accessibility.
+  Future<bool> isServiceEnabled() => isRootReady();
+
+  /// Triggers the root authorization prompt.
+  Future<bool> requestRootAccess() => RootService.instance.requestRoot();
 
   Future<void> openAppInfoSettings() =>
       _channel.invokeMethod<void>('openAppInfoSettings');
@@ -49,39 +68,66 @@ class ScreenAutomationService {
   }
 
   // ------------------------------------------------------------------
-  // Screen reading
+  // Screen reading (root: uiautomator dump)
   // ------------------------------------------------------------------
 
-  /// Dumps the current accessibility tree. Returns an empty list when the
-  /// service is off or the screen is locked.
+  /// Dumps the current screen hierarchy through root. Returns an empty list
+  /// when root is unavailable or the UI tree cannot be read.
   Future<List<ScreenNode>> dumpScreen() async {
-    final raw = await _channel.invokeListMethod<dynamic>('dumpScreen');
-    if (raw == null) {
+    try {
+      final raw = await _channel.invokeListMethod<dynamic>('dumpScreen');
+      if (raw == null) {
+        _lastNodes = const [];
+        _lastError = AppText.t('স্ক্রিন ট্রি পড়া যায়নি।', 'Could not read the screen tree.');
+        return _lastNodes;
+      }
+      _lastNodes = raw
+          .whereType<Map>()
+          .map((m) => ScreenNode.fromMap(m))
+          .toList(growable: false);
+      if (_lastNodes.isEmpty) {
+        _lastError = AppText.t('স্ক্রিনে কোনো পাঠযোগ্য এলিমেন্ট পাওয়া যায়নি।',
+            'No readable elements found on screen.');
+      } else {
+        _lastError = null;
+      }
+      return _lastNodes;
+    } catch (e) {
+      _lastError = AppText.t('স্ক্রিন ডাম্প ব্যর্থ: $e', 'Screen dump failed: $e');
       _lastNodes = const [];
       return _lastNodes;
     }
-    _lastNodes = raw
-        .whereType<Map>()
-        .map((m) => ScreenNode.fromMap(m))
-        .toList(growable: false);
-    return _lastNodes;
   }
 
-  /// Base64-encoded PNG of the screen (Android 11+). Null on failure.
+  /// Base64-encoded PNG of the screen (root: screencap). Null on failure.
   Future<String?> takeScreenshotBase64() async {
     try {
-      return await _channel.invokeMethod<String>('takeScreenshot');
-    } catch (_) {
+      final res = await _channel.invokeMethod<String>('takeScreenshot');
+      if (res == null || res.isEmpty) {
+        _lastError = AppText.t('স্ক্রিনশট নেওয়া যায়নি (রুট প্রয়োজন)।',
+            'Could not capture the screen (root required).');
+        return null;
+      }
+      _lastError = null;
+      return res;
+    } catch (e) {
+      _lastError = AppText.t('স্ক্রিনশট ব্যর্থ: $e', 'Screenshot failed: $e');
       return null;
     }
   }
 
   // ------------------------------------------------------------------
-  // Actions
+  // Actions (root: input tap / swipe / keyevent / text)
   // ------------------------------------------------------------------
 
-  Future<bool> clickAt(int x, int y) async =>
-      await _channel.invokeMethod<bool>('clickAt', {'x': x, 'y': y}) ?? false;
+  Future<bool> clickAt(int x, int y) async {
+    try {
+      return await _channel.invokeMethod<bool>('clickAt', {'x': x, 'y': y}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<bool> clickNode(ScreenNode node) =>
       clickAt(node.centerX, node.centerY);
@@ -95,8 +141,9 @@ class ScreenAutomationService {
     if (q.isEmpty || pool.isEmpty) return false;
 
     // 1. Check if model targeted by node index: e.g. "#3", "[3]", "#3 \"Sign in\"" or "3"
-    final indexMatch =
-        RegExp(r'^(?:#|\[)?(\d+)(?:\])?(?:\s+["\x27]?([^"\x27]+)["\x27]?)?$').firstMatch(q);
+    final indexMatch = RegExp(
+            r'^(?:#|\[)?(\d+)(?:\])?(?:\s+["\x27]?([^"\x27]+)["\x27]?)?$')
+        .firstMatch(q);
     if (indexMatch != null) {
       final idx = int.tryParse(indexMatch.group(1)!);
       if (idx != null) {
@@ -159,8 +206,31 @@ class ScreenAutomationService {
       await _channel.invokeMethod<bool>('scroll', {'direction': direction}) ??
       false;
 
-  Future<bool> typeText(String text) async =>
-      await _channel.invokeMethod<bool>('typeText', {'text': text}) ?? false;
+  /// Writes [text] into the focused field.
+  ///
+  /// Simple printable ASCII is sent with `input text`; Bangla/Unicode,
+  /// newlines and literal `%` use the clipboard + PASTE keyevent on the native
+  /// side. Clipboard paste requires the target field to remain focused.
+  Future<bool> typeText(String text) async {
+    if (text.isEmpty) return false;
+    try {
+      final ok =
+          await _channel.invokeMethod<bool>('typeText', {'text': text}) ??
+          false;
+      if (ok) {
+        _lastError = null;
+      } else {
+        _lastError = AppText.t(
+          'টেক্সট ইনপুট ব্যর্থ হয়েছে। টার্গেট ফিল্ডে ফোকাস আছে কিনা যাচাই করুন।',
+          'Text input failed. Check that the target field is focused.',
+        );
+      }
+      return ok;
+    } catch (e) {
+      _lastError = AppText.t('টেক্সট ইনপুট ব্যর্থ: $e', 'Text input failed: $e');
+      return false;
+    }
+  }
 
   Future<bool> pressKey(String key) async =>
       await _channel.invokeMethod<bool>('pressKey', {'key': key}) ?? false;
@@ -186,9 +256,6 @@ class ScreenAutomationService {
   ///
   /// Line format:
   /// `#3 "Sign in" [Button] @(540,1210) clickable`
-  ///
-  /// Nodes without any label are kept only when they are interactive
-  /// (so the model can still target them by coordinates).
   String formatNodes(List<ScreenNode> nodes, {int maxNodes = _maxNodesInDump}) {
     final kept = nodes
         .where((n) => n.hasLabel || n.isInteractive)

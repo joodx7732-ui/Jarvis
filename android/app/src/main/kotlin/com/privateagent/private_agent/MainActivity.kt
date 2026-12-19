@@ -32,27 +32,61 @@ import android.util.Base64
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import com.privateagent.private_agent.live.GeminiLiveEngine
 import java.io.File
 import java.util.Calendar
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Bridges Flutter -> [AgentAccessibilityService] via `com.privateagent/accessibility`
- * and continuous hands-free voice via `com.privateagent/speech`.
+ * Bridges Flutter to the native device layer:
+ *  - `com.privateagent/native`  — system services (SMS, battery, sensors, storage…)
+ *  - `com.privateagent/root`    — [RootBridge] allowlisted privileged actions
+ *  - `com.privateagent/secure`  — Android Keystore-backed credential storage
+ *  - `com.privateagent/speech`  — continuous hands-free voice recognition
+ *
+ * Screen control (tap/swipe/scroll/type/screenshot/UI dump) is executed through
+ * the root bridge. There is no Accessibility Service and no Shizuku.
  */
 class MainActivity : FlutterActivity() {
 
-    private val channelName = "com.privateagent/accessibility"
+    private val channelName = "com.privateagent/native"
     private val speechChannelName = "com.privateagent/speech"
-    private var accessibilityChannel: MethodChannel? = null
+    private val liveVoiceChannelName = "com.privateagent/live_voice"
+    private val liveVoiceEventsName = "com.privateagent/live_voice/events"
+    private var nativeChannel: MethodChannel? = null
     private var speechChannel: MethodChannel? = null
+    private var liveVoiceChannel: MethodChannel? = null
+    private var liveVoiceEvents: EventChannel? = null
+    private var liveEngine: GeminiLiveEngine? = null
+    private var liveEventSink: EventChannel.EventSink? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var recognitionIntent: Intent? = null
     private var isContinuousListening = false
     private var isRestartPending = false
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun runRootAction(
+        action: String,
+        params: Map<String, Any?>,
+        onResult: (Map<String, Any?>) -> Unit
+    ) {
+        RootChannel.runActionAsync(applicationContext, action, params) { res ->
+            if (isFinishing || isDestroyed) return@runActionAsync
+            onResult(res)
+        }
+    }
+
+    // Lifecycle / concurrency guards for the speech engine.
+    @Volatile
+    private var isAppInForeground = false
+    private var speechEpoch = 0            // bumped by every stop; stale callbacks/restarts are ignored
+    private var startRequestId = 0         // latest queued start request wins
+    private var isStartPending = false
+    private var restartScheduledEpoch = -1
+    private var activeListenerId = 0
 
     // Background Media / Music protection (avoids audio-focus theft that pauses YouTube / music players)
     private var mediaSuppressionUntil: Long = 0L
@@ -120,12 +154,45 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    override fun onDestroy() {
+    override fun onResume() {
+        super.onResume()
+        isAppInForeground = true
+    }
+
+    override fun onPause() {
+        isAppInForeground = false
+        stopLiveSession("app paused")
         stopNativeListening()
-        try {
-            speechRecognizer?.destroy()
-            speechRecognizer = null
-        } catch (_: Exception) {}
+        super.onPause()
+    }
+
+    override fun onStop() {
+        isAppInForeground = false
+        stopLiveSession("app stopped")
+        stopNativeListening()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        isAppInForeground = false
+        // Release the Gemini Live session and detach native channel sinks first.
+        stopLiveSession("activity destroyed", emitDisconnected = false)
+        liveEventSink = null
+        liveVoiceChannel?.setMethodCallHandler(null)
+        liveVoiceEvents?.setStreamHandler(null)
+        liveVoiceChannel = null
+        liveVoiceEvents = null
+        liveEngine?.release()
+        liveEngine = null
+        // The Dart side is tearing down; tear the engine down silently so we
+        // never post channel calls into a detached Flutter engine.
+        stopNativeListening(emitStatus = false)
+        if (isFinishing) {
+            // Closing the main app should not leave the overlay window stuck
+            // on top of other apps. Task-swipe removal is handled natively by
+            // `android:stopWithTask="true"` on OverlayService in the manifest.
+            stopOverlayWindowService()
+        }
         try {
             mediaPlayer?.let {
                 if (it.isPlaying) it.stop()
@@ -186,7 +253,7 @@ class MainActivity : FlutterActivity() {
                     "base64" to (photoBase64 ?: ""),
                     "path" to (photoPath ?: "")
                 )
-                accessibilityChannel?.invokeMethod("onSentryMovementDetected", payload)
+                nativeChannel?.invokeMethod("onSentryMovementDetected", payload)
             }
         }
     }
@@ -319,7 +386,7 @@ class MainActivity : FlutterActivity() {
                 "durationMs" to durationMs,
                 "timestamp" to System.currentTimeMillis()
             )
-            accessibilityChannel?.invokeMethod("onAirGesture", payload)
+            nativeChannel?.invokeMethod("onAirGesture", payload)
         }
     }
 
@@ -339,9 +406,9 @@ class MainActivity : FlutterActivity() {
                 val telemetry = getBatteryTelemetryDetails(isConnected)
                 mainHandler.post {
                     if (isConnected) {
-                        accessibilityChannel?.invokeMethod("onPowerConnected", telemetry)
+                        nativeChannel?.invokeMethod("onPowerConnected", telemetry)
                     } else {
-                        accessibilityChannel?.invokeMethod("onPowerDisconnected", telemetry)
+                        nativeChannel?.invokeMethod("onPowerDisconnected", telemetry)
                     }
                 }
             }
@@ -439,15 +506,47 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun safeCancelAndDestroy() {
+        // Invalidate callbacks from the recognizer being torn down.
+        activeListenerId++
+        try {
+            speechRecognizer?.cancel()
+        } catch (_: Exception) {}
         try {
             speechRecognizer?.destroy()
         } catch (_: Exception) {}
         speechRecognizer = null
     }
 
+    /// Posts a speech-channel event safely. Never throws if the engine or
+    /// activity is already gone (a common source of background crashes).
+    private fun emitSpeech(method: String, arg: Any?) {
+        val channel = speechChannel ?: return
+        mainHandler.post {
+            try {
+                channel.invokeMethod(method, arg)
+            } catch (e: Exception) {
+                android.util.Log.w("JARVIS_VOICE", "speech channel emit failed ($method): ${e.message}")
+            }
+        }
+    }
+
+    private fun stopOverlayWindowService() {
+        try {
+            val component = android.content.ComponentName(
+                packageName,
+                "flutter.overlay.window.flutter_overlay_window.OverlayService"
+            )
+            stopService(Intent().setComponent(component))
+        } catch (e: Exception) {
+            android.util.Log.w("JARVIS_OVERLAY", "stopOverlayWindowService failed: ${e.message}")
+        }
+    }
+
     private val restartRunnable = Runnable {
         isRestartPending = false
-        if (!isContinuousListening) return@Runnable
+        // A stop (or a newer restart) invalidates this runnable completely.
+        if (restartScheduledEpoch != speechEpoch) return@Runnable
+        if (!isAppInForeground || !isContinuousListening) return@Runnable
 
         // If background music or media is actively playing on the phone,
         // DO NOT start SpeechRecognizer. Calling startListening() forces Google Speech Services
@@ -461,10 +560,9 @@ class MainActivity : FlutterActivity() {
 
         try {
             safeCancelAndDestroy()
-            val recognizer = obtainSpeechRecognizer().apply {
-                setRecognitionListener(recognitionListener)
-            }
+            val recognizer = obtainSpeechRecognizer()
             speechRecognizer = recognizer
+            attachRecognitionListener(recognizer)
             val intent = recognitionIntent ?: buildRecognitionIntent()
             recognizer.startListening(intent)
             android.util.Log.i("JARVIS_VOICE", "restartRunnable: recognizer restarted cleanly")
@@ -476,7 +574,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun scheduleRestart(delayMillis: Long) {
+        if (!isAppInForeground) return
         if (!isContinuousListening) return
+        val epoch = speechEpoch
+        restartScheduledEpoch = epoch
         isRestartPending = true
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.postDelayed(restartRunnable, delayMillis)
@@ -484,38 +585,35 @@ class MainActivity : FlutterActivity() {
 
     private val recognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
+            if (!isAppInForeground) return
             isRestartPending = false
-            mainHandler.post {
-                speechChannel?.invokeMethod("onSpeechStatus", "listening")
-            }
+            emitSpeech("onSpeechStatus", "listening")
         }
 
         override fun onBeginningOfSpeech() {}
 
         override fun onRmsChanged(rmsdB: Float) {
-            mainHandler.post {
-                speechChannel?.invokeMethod("onSoundLevel", rmsdB.toDouble())
-            }
+            if (!isAppInForeground) return
+            emitSpeech("onSoundLevel", rmsdB.toDouble())
         }
 
         override fun onBufferReceived(buffer: ByteArray?) {}
 
         override fun onEndOfSpeech() {
-            mainHandler.post {
-                speechChannel?.invokeMethod("onSpeechStatus", "endOfSpeech")
-            }
+            if (!isAppInForeground) return
+            emitSpeech("onSpeechStatus", "endOfSpeech")
         }
 
         override fun onError(error: Int) {
-            android.util.Log.i("JARVIS_VOICE", "onError: code=$error, isContinuous=$isContinuousListening")
-            mainHandler.post {
-                speechChannel?.invokeMethod("onSpeechStatus", "error:$error")
+            android.util.Log.i("JARVIS_VOICE", "onError: code=$error, isContinuous=$isContinuousListening, foreground=$isAppInForeground")
+            if (!isAppInForeground) {
+                safeCancelAndDestroy()
+                return
             }
+            emitSpeech("onSpeechStatus", "error:$error")
 
             if (!isContinuousListening) {
-                mainHandler.post {
-                    speechChannel?.invokeMethod("onSpeechStatus", "notListening")
-                }
+                emitSpeech("onSpeechStatus", "notListening")
                 return
             }
 
@@ -523,9 +621,7 @@ class MainActivity : FlutterActivity() {
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 isContinuousListening = false
                 safeCancelAndDestroy()
-                mainHandler.post {
-                    speechChannel?.invokeMethod("onSpeechStatus", "notListening")
-                }
+                emitSpeech("onSpeechStatus", "notListening")
                 return
             }
 
@@ -543,67 +639,65 @@ class MainActivity : FlutterActivity() {
         }
 
         override fun onResults(results: Bundle?) {
+            if (!isAppInForeground) {
+                safeCancelAndDestroy()
+                return
+            }
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val best = matches?.firstOrNull { containsWakeWord(it) } ?: matches?.firstOrNull() ?: ""
             android.util.Log.i("JARVIS_VOICE", "onResults: best='$best', matches=$matches")
             if (best.isNotEmpty()) {
-                mainHandler.post {
-                    speechChannel?.invokeMethod(
-                        "onSpeechResult",
-                        mapOf(
-                            "text" to best,
-                            "isFinal" to true,
-                            "candidates" to (matches ?: emptyList<String>())
-                        )
+                emitSpeech(
+                    "onSpeechResult",
+                    mapOf(
+                        "text" to best,
+                        "isFinal" to true,
+                        "candidates" to (matches ?: emptyList<String>())
                     )
-                }
+                )
             }
 
-            if (isContinuousListening) {
+            if (isContinuousListening && isAppInForeground) {
                 scheduleRestart(50L)
             } else {
-                mainHandler.post {
-                    speechChannel?.invokeMethod("onSpeechStatus", "notListening")
-                }
+                emitSpeech("onSpeechStatus", "notListening")
             }
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
+            if (!isAppInForeground) return
             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val best = matches?.firstOrNull { containsWakeWord(it) } ?: matches?.firstOrNull() ?: ""
             if (best.isNotEmpty()) {
-                mainHandler.post {
-                    speechChannel?.invokeMethod(
-                        "onSpeechResult",
-                        mapOf(
-                            "text" to best,
-                            "isFinal" to false,
-                            "candidates" to (matches ?: emptyList<String>())
-                        )
+                emitSpeech(
+                    "onSpeechResult",
+                    mapOf(
+                        "text" to best,
+                        "isFinal" to false,
+                        "candidates" to (matches ?: emptyList<String>())
                     )
-                }
+                )
             }
         }
 
         override fun onSegmentResults(segmentResults: Bundle) {
+            if (!isAppInForeground) return
             val matches = segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val best = matches?.firstOrNull { containsWakeWord(it) } ?: matches?.firstOrNull() ?: ""
             if (best.isNotEmpty()) {
-                mainHandler.post {
-                    speechChannel?.invokeMethod(
-                        "onSpeechResult",
-                        mapOf(
-                            "text" to best,
-                            "isFinal" to false,
-                            "candidates" to (matches ?: emptyList<String>())
-                        )
+                emitSpeech(
+                    "onSpeechResult",
+                    mapOf(
+                        "text" to best,
+                        "isFinal" to false,
+                        "candidates" to (matches ?: emptyList<String>())
                     )
-                }
+                )
             }
         }
 
         override fun onEndOfSegmentedSession() {
-            if (isContinuousListening) {
+            if (isContinuousListening && isAppInForeground) {
                 scheduleRestart(50L)
             }
         }
@@ -611,7 +705,33 @@ class MainActivity : FlutterActivity() {
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
+    /// Binds a per-recognizer guard around [recognitionListener] so callbacks
+    /// from a destroyed/old recognizer can never restart or destroy the current
+    /// session.
+    private fun attachRecognitionListener(recognizer: SpeechRecognizer) {
+        val id = ++activeListenerId
+        val delegate = recognitionListener
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            private fun active(): Boolean = id == activeListenerId
+            override fun onReadyForSpeech(params: Bundle?) { if (active()) delegate.onReadyForSpeech(params) }
+            override fun onBeginningOfSpeech() { if (active()) delegate.onBeginningOfSpeech() }
+            override fun onRmsChanged(rmsdB: Float) { if (active()) delegate.onRmsChanged(rmsdB) }
+            override fun onBufferReceived(buffer: ByteArray?) { if (active()) delegate.onBufferReceived(buffer) }
+            override fun onEndOfSpeech() { if (active()) delegate.onEndOfSpeech() }
+            override fun onError(error: Int) { if (active()) delegate.onError(error) }
+            override fun onResults(results: Bundle?) { if (active()) delegate.onResults(results) }
+            override fun onPartialResults(partialResults: Bundle?) { if (active()) delegate.onPartialResults(partialResults) }
+            override fun onSegmentResults(segmentResults: Bundle) { if (active()) delegate.onSegmentResults(segmentResults) }
+            override fun onEndOfSegmentedSession() { if (active()) delegate.onEndOfSegmentedSession() }
+            override fun onEvent(eventType: Int, params: Bundle?) { if (active()) delegate.onEvent(eventType, params) }
+        })
+    }
+
     private fun startNativeListening(continuous: Boolean, manual: Boolean = false) {
+        if (!isAppInForeground) {
+            android.util.Log.i("JARVIS_VOICE", "startNativeListening ignored: app is backgrounded")
+            return
+        }
         if (manual) {
             // User explicitly initiated voice command (e.g. tap on HUD or mic);
             // clear media suppression so the command is processed immediately.
@@ -623,41 +743,54 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        if (isContinuousListening && continuous && speechRecognizer != null) {
-            android.util.Log.i("JARVIS_VOICE", "startNativeListening: already listening continuously, skipping redundant restart")
+        if (continuous && isContinuousListening && (speechRecognizer != null || isStartPending)) {
+            android.util.Log.i("JARVIS_VOICE", "startNativeListening: already listening/queued continuously, skipping redundant restart")
             return
         }
         android.util.Log.i("JARVIS_VOICE", "startNativeListening: continuous=$continuous, manual=$manual")
+        val epoch = speechEpoch
+        val requestId = ++startRequestId
+        isStartPending = true
         isContinuousListening = continuous
         mainHandler.removeCallbacks(restartRunnable)
         isRestartPending = false
+        restartScheduledEpoch = -1
         mainHandler.post {
+            if (requestId != startRequestId || epoch != speechEpoch || !isAppInForeground) {
+                if (requestId == startRequestId) isStartPending = false
+                return@post
+            }
+            isStartPending = false
             try {
                 safeCancelAndDestroy()
-                val recognizer = obtainSpeechRecognizer().apply {
-                    setRecognitionListener(recognitionListener)
-                }
+                val recognizer = obtainSpeechRecognizer()
                 speechRecognizer = recognizer
+                attachRecognitionListener(recognizer)
                 val intent = buildRecognitionIntent()
                 recognitionIntent = intent
                 recognizer.startListening(intent)
-                speechChannel?.invokeMethod("onSpeechStatus", "listening")
+                emitSpeech("onSpeechStatus", "listening")
             } catch (e: Exception) {
                 android.util.Log.e("JARVIS_VOICE", "startNativeListening failed: ${e.message}")
                 safeCancelAndDestroy()
-                speechChannel?.invokeMethod("onSpeechStatus", "error:${e.message}")
+                emitSpeech("onSpeechStatus", "error:${e.message}")
             }
         }
     }
 
-    private fun stopNativeListening() {
+    private fun stopNativeListening(emitStatus: Boolean = true) {
         android.util.Log.i("JARVIS_VOICE", "stopNativeListening called")
+        // Invalidate every queued start/restart and every in-flight callback.
+        speechEpoch++
+        startRequestId++
+        isStartPending = false
         isContinuousListening = false
-        mainHandler.removeCallbacks(restartRunnable)
         isRestartPending = false
-        mainHandler.post {
-            safeCancelAndDestroy()
-            speechChannel?.invokeMethod("onSpeechStatus", "notListening")
+        restartScheduledEpoch = -1
+        mainHandler.removeCallbacks(restartRunnable)
+        safeCancelAndDestroy()
+        if (emitStatus) {
+            emitSpeech("onSpeechStatus", "notListening")
         }
     }
 
@@ -670,6 +803,13 @@ class MainActivity : FlutterActivity() {
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 100L)
+        }
+    }
+
+    private fun stopLiveSession(reason: String, emitDisconnected: Boolean = true) {
+        val engine = liveEngine ?: return
+        if (engine.isActive) {
+            engine.stop(reason, emitDisconnected)
         }
     }
 
@@ -707,27 +847,85 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // Accessibility & System Channel
+        // Gemini Live Voice Channel (native OkHttp WebSocket + PCM audio pipeline)
+        val liveEvents = EventChannel(flutterEngine.dartExecutor.binaryMessenger, liveVoiceEventsName)
+        liveVoiceEvents = liveEvents
+        liveEvents.setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                liveEventSink = events
+                if (liveEngine == null) {
+                    liveEngine = GeminiLiveEngine(applicationContext) { event ->
+                        liveEventSink?.success(event)
+                    }
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                liveEventSink = null
+                stopLiveSession("event stream closed", emitDisconnected = false)
+            }
+        })
+
+        val lChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, liveVoiceChannelName)
+        liveVoiceChannel = lChannel
+        lChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startLiveSession" -> {
+                    if (liveEngine == null) {
+                        liveEngine = GeminiLiveEngine(applicationContext) { event ->
+                            liveEventSink?.success(event)
+                        }
+                    }
+                    val key = call.argument<String>("apiKey") ?: ""
+                    val voice = call.argument<String>("voice")
+                    val instruction = call.argument<String>("systemInstruction") ?: ""
+                    @Suppress("UNCHECKED_CAST")
+                    val rawLanguages = (call.argument<Any>("languageCodes") as? List<*>) ?: emptyList<Any?>()
+                    val languages = rawLanguages.mapNotNull { it as? String }
+                    // A fresh start request supersedes any stale session (for example
+                    // after a Dart hot restart). The old socket/audio is torn down first.
+                    if (liveEngine?.isActive == true) {
+                        liveEngine?.stop("restart requested", false)
+                    }
+                    val started = liveEngine?.start(key, voice, languages, instruction) == true
+                    result.success(started)
+                }
+                "stopLiveSession" -> {
+                    val reason = call.argument<String>("reason") ?: "user stopped"
+                    stopLiveSession(reason)
+                    result.success(true)
+                }
+                "isLiveSessionActive" -> {
+                    result.success(liveEngine?.isActive == true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // Root Bridge Channel (allowlisted privileged actions only)
+        val rootChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            RootChannel.CHANNEL
+        )
+        rootChannel.setMethodCallHandler { call, result ->
+            RootChannel.handle(this, call, result)
+        }
+
+        // Secure Credential Vault Channel (Android Keystore AES-GCM)
+        val secureChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            SecureChannel.CHANNEL
+        )
+        secureChannel.setMethodCallHandler { call, result ->
+            SecureStore.handle(this, call, result)
+        }
+
+        // System Channel (non-accessibility device services)
         val aChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-        accessibilityChannel = aChannel
+        nativeChannel = aChannel
         setupPowerReceiver()
         aChannel.setMethodCallHandler { call, result ->
-                val service = AgentAccessibilityService.instance
                 when (call.method) {
-                    "isServiceEnabled" -> result.success(
-                        AgentAccessibilityService.isConnected || RootAutomation.isAvailable()
-                    )
-
-                    "isRootAvailable" -> result.success(RootAutomation.isAvailable())
-
-                    "openAccessibilitySettings" -> {
-                        startActivity(
-                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                        result.success(true)
-                    }
-
                     "openAppInfoSettings" -> {
                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                             data = Uri.fromParts("package", packageName, null)
@@ -823,37 +1021,41 @@ class MainActivity : FlutterActivity() {
                         )
                     }
 
+                    // ---------------------------------------------------------
+                    // Root-backed screen control (replaces the old Accessibility
+                    // Service). Every call goes through the validated allowlist
+                    // in RootActions — never an arbitrary shell command.
+                    // ---------------------------------------------------------
                     "dumpScreen" -> {
-                        try {
-                            if (service != null) {
-                                result.success(service.dumpScreen())
-                            } else if (RootAutomation.isAvailable()) {
-                                result.success(RootAutomation.dumpScreen())
+                        runRootAction("dump_ui", emptyMap()) { res ->
+                            val data = res["data"]
+                            @Suppress("UNCHECKED_CAST")
+                            val nodes = if (res["success"] == true) {
+                                (data as? List<Map<String, Any>>) ?: emptyList()
                             } else {
-                                result.error("NO_CONTROL_BACKEND", "Enable Accessibility or grant root access", null)
+                                emptyList()
                             }
-                        } catch (e: Exception) {
-                            result.error("DUMP_FAILED", e.message, null)
+                            result.success(nodes)
                         }
                     }
 
                     "takeScreenshot" -> {
-                        if (service != null) {
-                            service.takeScreenshotBase64(result)
-                        } else {
-                            val image = RootAutomation.screenshotBase64()
-                            if (image != null) result.success(image)
-                            else result.error("NO_CONTROL_BACKEND", "Enable Accessibility or grant root access", null)
+                        runRootAction("screenshot", emptyMap()) { res ->
+                            val data = res["data"]
+                            result.success(
+                                if (res["success"] == true && data is String) data else null
+                            )
                         }
                     }
 
                     "clickAt" -> {
                         val x = (call.argument<Number>("x") ?: 0).toFloat()
                         val y = (call.argument<Number>("y") ?: 0).toFloat()
-                        if (service != null) {
-                            service.clickAt(x, y, result)
-                        } else {
-                            result.success(RootAutomation.click(x.toInt(), y.toInt()))
+                        runRootAction(
+                            "tap",
+                            mapOf("x" to x.toInt(), "y" to y.toInt())
+                        ) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
@@ -863,37 +1065,47 @@ class MainActivity : FlutterActivity() {
                         val ex = (call.argument<Number>("endX") ?: 0).toFloat()
                         val ey = (call.argument<Number>("endY") ?: 0).toFloat()
                         val duration = (call.argument<Number>("durationMs") ?: 350).toLong()
-                        if (service != null) {
-                            service.swipe(sx, sy, ex, ey, duration, result)
-                        } else {
-                            result.success(RootAutomation.swipe(sx.toInt(), sy.toInt(), ex.toInt(), ey.toInt(), duration.toInt()))
+                        runRootAction(
+                            "swipe",
+                            mapOf(
+                                "startX" to sx.toInt(),
+                                "startY" to sy.toInt(),
+                                "endX" to ex.toInt(),
+                                "endY" to ey.toInt(),
+                                "durationMs" to duration
+                            )
+                        ) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
                     "scroll" -> {
                         val direction = call.argument<String>("direction") ?: "down"
-                        if (service != null) {
-                            service.scroll(direction, result)
-                        } else {
-                            result.success(RootAutomation.scroll(direction))
+                        runRootAction(
+                            "scroll",
+                            mapOf("direction" to direction)
+                        ) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
                     "typeText" -> {
                         val text = call.argument<String>("text") ?: ""
-                        if (service != null) {
-                            result.success(service.typeText(text))
-                        } else {
-                            result.success(RootAutomation.typeText(text))
+                        runRootAction(
+                            "type_text",
+                            mapOf("text" to text)
+                        ) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
                     "pressKey" -> {
                         val key = call.argument<String>("key") ?: ""
-                        if (service != null) {
-                            result.success(service.pressKey(key))
-                        } else {
-                            result.success(RootAutomation.pressKey(key))
+                        runRootAction(
+                            "key",
+                            mapOf("key" to key)
+                        ) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
@@ -1011,33 +1223,10 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
-                    // ---------------------------------------------------------
-                    // Autonomous Macro Recorder (Hermes Self-Creating Skills)
-                    // ---------------------------------------------------------
-                    "startMacroRecording" -> {
-                        val s = AgentAccessibilityService.instance
-                        if (s == null) {
-                            result.error("SERVICE_OFF", "Accessibility service is not enabled", null)
-                        } else {
-                            s.startMacroRecording()
-                            result.success(true)
-                        }
-                    }
-
-                    "stopMacroRecording" -> {
-                        val s = AgentAccessibilityService.instance
-                        if (s == null) {
-                            result.error("SERVICE_OFF", "Accessibility service is not enabled", null)
-                        } else {
-                            val events = s.stopMacroRecording()
-                            result.success(events)
-                        }
-                    }
-
-                    "isMacroRecording" -> {
-                        val s = AgentAccessibilityService.instance
-                        result.success(s?.getMacroRecordingStatus() ?: false)
-                    }
+                    // NOTE: raw macro *recording* relied on AccessibilityEvent
+                    // capture and has been removed with the Accessibility Service.
+                    // Root cannot observe UI interaction events, so the Dart side
+                    // reports this feature as unavailable (it is not faked here).
 
                     // ---------------------------------------------------------
                     // 1. Direct Running System Specs Diagnostics (RAM, ROM, Battery, OS)

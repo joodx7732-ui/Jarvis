@@ -69,7 +69,7 @@ class StatusChip extends StatelessWidget {
   }
 }
 
-/// Pulsing dot indicating the accessibility service connection state.
+/// Pulsing dot indicating the root connection state.
 class ServiceStatusDot extends StatelessWidget {
   final bool enabled;
   const ServiceStatusDot({super.key, required this.enabled});

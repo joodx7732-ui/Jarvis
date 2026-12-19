@@ -1,27 +1,42 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 
 import '../models/skill.dart';
 import '../models/task_step.dart';
+import 'app_localization.dart';
 import 'hermes_evolution_service.dart';
 import 'skill_memory_service.dart';
 import 'task_executor.dart';
 
-/// 🪄 Autonomous "Macro Recorder" (Self-Creating Hermes Skills)
+/// Autonomous "Macro Recorder" (Self-Creating Hermes Skills)
 ///
-/// Records user interaction sequences across any application via Android
-/// Accessibility events and distills them into replayable [Skill]s codified
-/// in Hermes `AGENT.md`.
+/// NOTE: Interactive recording depended on Android AccessibilityEvent capture.
+/// With the Accessibility Service removed, recording is disabled; the UI and
+/// callers get an honest Bangla limitation message. Replaying already-saved
+/// skills still works through [replaySkill] (root-backed TaskExecutor).
+/// [stopRecording] still accepts [mockEvents] so tests and imports can build
+/// skills from synthetic event maps.
 class MacroRecorderService extends ChangeNotifier {
   MacroRecorderService._();
   static final MacroRecorderService instance = MacroRecorderService._();
 
-  static const _channel = MethodChannel('com.privateagent/accessibility');
+  /// Bangla reason shown when recording is requested.
+  static const String recordingUnavailableMessage =
+      'ম্যাক্রো রেকর্ডিং এখন পাওয়া যাচ্ছে না। এটি আগে অ্যাক্সেসিবিলিটি ইভেন্টের ওপর নির্ভর করত, '
+      'যা এই বিল্ডে সরিয়ে দেওয়া হয়েছে (শুধু রুট)। আগে সেভ করা ম্যাক্রো রিপ্লে করা যাবে।';
+
+  static String get localizedRecordingUnavailableMessage => AppText.t(
+        recordingUnavailableMessage,
+        'Macro recording is unavailable. It previously relied on accessibility events, '
+        'which were removed in this root-only build. Saved macros can still be replayed.',
+      );
 
   bool _isRecording = false;
   bool get isRecording => _isRecording;
+
+  String? _lastError;
+  String? get lastError => _lastError;
 
   String? _activeMacroGoal;
   String? get activeMacroGoal => _activeMacroGoal;
@@ -43,46 +58,50 @@ class MacroRecorderService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Begins recording user actions across apps.
+  /// Recording requires AccessibilityEvent capture and is disabled.
+  /// Always returns false; see [recordingUnavailableMessage].
   Future<bool> startRecording(String macroGoal) async {
-    try {
-      _activeMacroGoal = macroGoal.trim();
-      _recordingStartedAt = DateTime.now();
+    debugPrint('[MacroRecorderService] $recordingUnavailableMessage');
+    _isRecording = false;
+    _activeMacroGoal = null;
+    _recordingStartedAt = null;
+    _lastError = recordingUnavailableMessage;
+    notifyListeners();
+    return false;
+  }
 
-      final started = await _channel.invokeMethod<bool>('startMacroRecording');
-      _isRecording = started ?? true;
-      notifyListeners();
-      return _isRecording;
-    } catch (e) {
-      debugPrint('[MacroRecorderService] Start recording error: $e');
-      _isRecording = true; // Fallback state for simulators/tests
-      _activeMacroGoal = macroGoal;
-      _recordingStartedAt = DateTime.now();
-      notifyListeners();
-      return true;
-    }
+  /// Cancels any stale in-memory recording state.
+  Future<void> cancelRecording() async {
+    _isRecording = false;
+    _activeMacroGoal = null;
+    _recordingStartedAt = null;
+    _lastError = null;
+    notifyListeners();
   }
 
   /// Stops recording, synthesizes a [Skill], updates `AGENT.md`, and persists.
-  Future<Skill?> stopRecording({List<Map<String, dynamic>>? mockEvents}) async {
-    if (!_isRecording && mockEvents == null) return null;
+  /// Synthetic [mockEvents] may supply [goal] when no live recording exists.
+  Future<Skill?> stopRecording({
+    List<Map<String, dynamic>>? mockEvents,
+    String? goal,
+  }) async {
+    if (!_isRecording && mockEvents == null) {
+      _lastError = recordingUnavailableMessage;
+      notifyListeners();
+      return null;
+    }
 
-    final goal = _activeMacroGoal ?? 'Custom Macro';
+    final macroGoal = goal ?? _activeMacroGoal ?? 'Custom Macro';
     _isRecording = false;
     _activeMacroGoal = null;
+    _recordingStartedAt = null;
+    _lastError = null;
     notifyListeners();
 
-    List<Map<dynamic, dynamic>> rawEvents = [];
-    if (mockEvents != null) {
-      rawEvents = mockEvents;
-    } else {
-      try {
-        final list = await _channel.invokeListMethod<Map<dynamic, dynamic>>('stopMacroRecording');
-        rawEvents = list ?? [];
-      } catch (e) {
-        debugPrint('[MacroRecorderService] Stop recording channel error: $e');
-      }
-    }
+    // Live capture is unavailable without AccessibilityEvent; only synthetic
+    // events (tests/imports) can be distilled into a skill.
+    final List<Map<dynamic, dynamic>> rawEvents =
+        mockEvents ?? const <Map<dynamic, dynamic>>[];
 
     final steps = distillEventsIntoSteps(rawEvents);
     if (steps.isEmpty) {
@@ -95,7 +114,7 @@ class MacroRecorderService extends ChangeNotifier {
     }
 
     // 1. Save into SkillMemoryService
-    final skill = await SkillMemoryService.instance.saveOrUpdate(goal, steps);
+    final skill = await SkillMemoryService.instance.saveOrUpdate(macroGoal, steps);
 
     // 2. Self-Evolve: Codify into Hermes AGENT.md
     await _codifyIntoAgentMd(skill);
@@ -104,7 +123,7 @@ class MacroRecorderService extends ChangeNotifier {
     return skill;
   }
 
-  /// Converts raw accessibility events into high-level [TaskStep]s.
+  /// Converts recorded event maps into high-level [TaskStep]s.
   List<TaskStep> distillEventsIntoSteps(List<Map<dynamic, dynamic>> events) {
     final steps = <TaskStep>[];
 

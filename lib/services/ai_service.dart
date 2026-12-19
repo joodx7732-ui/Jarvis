@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:http/http.dart' as http;
-
+import 'app_localization.dart';
 import 'conversational_memory_service.dart';
+import 'gemini_client.dart';
 import 'hermes_evolution_service.dart';
+import 'macro_recorder_service.dart';
 import 'personality_service.dart';
 import 'settings_service.dart';
 
-/// Error thrown for any AI-gateway failure (network, auth, bad payload).
+/// Error thrown for any AI failure (network, auth, bad payload).
+/// [message] is user-readable Bangla from [GeminiClient].
 class AiException implements Exception {
   final String message;
   final int? statusCode;
@@ -96,7 +98,7 @@ class JarvisIntent {
         lower.startsWith('run macro')) {
       return JarvisIntent(
         type: JarvisIntentType.macro,
-        spoken: 'Accessing autonomous macro recorder, sir.',
+        spoken: MacroRecorderService.recordingUnavailableMessage,
         toolArg: command,
       );
     }
@@ -616,110 +618,112 @@ class JarvisIntent {
   }
 }
 
-/// Talks to OpenAI-compatible chat-completion endpoints
-/// (DeepSeek, OpenRouter, NVIDIA NIM, Ollama, or a custom base URL).
+/// Talks to Google Gemini (sole AI provider).
+///
+/// All requests go through [GeminiClient]. System prompts are in Bangla so
+/// the assistant speaks and reasons primarily in Bangla; the JSON action
+/// grammar for UI automation stays in English because that is what the
+/// agent loop parses.
 class AiService {
   AiService._();
   static final AiService instance = AiService._();
 
-  final http.Client _client = http.Client();
+  void dispose() {}
 
-  /// True for local backends (Ollama etc.) that accept any/empty API key.
-  bool get _isLocalBackend {
-    final settings = SettingsService.instance;
-    if (settings.provider == 'ollama' || settings.localFirstPrivacyMode) return true;
-    final host = Uri.tryParse(settings.baseUrl)?.host ?? '';
-    return host == 'localhost' || host == '127.0.0.1' || host == '[::1]';
-  }
-
-  /// The system prompt that turns a chat model into a UI automation agent.
+  /// The system prompt that turns Gemini into a UI automation agent.
   String buildSystemPrompt() {
     final hermes = HermesEvolutionService.instance.buildHermesSystemContext();
     final memory = ConversationalMemoryService.instance.buildMemoryContext();
-    final languageInstruction = SettingsService.instance.appLanguage == 'bn'
-        ? 'User-facing text and reasoning must be in natural Bengali (বাংলা). Keep action names and JSON keys exactly as specified.'
-        : 'Respond to the user in the selected app language: ${SettingsService.instance.appLanguage}. Keep action names and JSON keys exactly as specified.';
     return '''
 $hermes
 
-$languageInstruction
-
-You are PrivateAgent, an autonomous Android UI automation agent.
+তুমি PrivateAgent — একটি স্বায়ত্তশাসিত অ্যান্ড্রয়েড UI অটোমেশন এজেন্ট।
 ${memory.isNotEmpty ? '$memory\n' : ''}
-You receive the user's GOAL and a simplified dump of the currently visible
-UI elements. Each line looks like:
+তুমি ব্যবহারকারীর লক্ষ্য (GOAL) এবং বর্তমানে দৃশ্যমান UI এলিমেন্টের সংক্ষিপ্ত
+তালিকা পাবে। প্রতিটি লাইন দেখতে এমন:
 #<index> "<label>" [<widget class>] @(<centerX>,<centerY>) <flags>
 
-Decide exactly ONE next action and reply with ONLY a single JSON object —
-no prose, no markdown fences:
+ঠিক একটি পরবর্তী অ্যাকশন ঠিক করো এবং শুধুমাত্র একটি JSON অবজেক্ট দাও —
+কোনো গদ্য নয়, কোনো markdown fence নয়:
 
-{"action": "<action>", "params": {...}, "reasoning": "<max 25 words>", "is_complete": false}
+{"action": "<action>", "params": {...}, "reasoning": "<সর্বোচ্চ ২৫ শব্দের কারণ>", "is_complete": false}
 
-Allowed actions:
-- click_text {"text": "<exact or partial label on screen>"}
+অনুমোদিত অ্যাকশন:
+- click_text {"text": "<স্ক্রিনের সঠিক বা আংশিক লেবেল>"}
 - click_at {"x": <int>, "y": <int>}
-- type_text {"text": "<text to enter into the focused/first input field>"}
+- type_text {"text": "<ফোকাসড/প্রথম ইনপুট ফিল্ডে লেখার টেক্সট>"}
 - press_enter {}
-- scroll {"direction": "down"|"up"|"left"|"right"}  // "down" reveals content further down
+- scroll {"direction": "down"|"up"|"left"|"right"}  // "down" মানে নিচের কনটেন্ট খোলা
 - swipe {"startX": <int>, "startY": <int>, "endX": <int>, "endY": <int>}
 - press_back {}
 - press_home {}
-- open_app {"app": "<installed app name or package id>"}
-- wait {"ms": <int, max 10000>}
-- done {}  // goal fully achieved; also set "is_complete": true
+- open_app {"app": "<ইনস্টল করা অ্যাপের নাম বা প্যাকেজ আইডি>"}
+- wait {"ms": <int, সর্বোচ্চ 10000>}
+- done {}  // লক্ষ্য সম্পন্ন; "is_complete": true-ও দাও
 
-Rules:
-1. Base every action strictly on the CURRENT screen dump. Never invent elements.
-2. If the goal is to install or download an app (e.g. "install instagram", "download whatsapp"), and Google Play Store is not currently open on the screen, your first action MUST be:
-   {"action": "open_app", "params": {"app": "Play Store"}, "reasoning": "Opening Play Store to search and install the app", "is_complete": false}
-3. If the goal mentions YouTube or watching/playing a video or song, and YouTube is not currently open, start with:
-   {"action": "open_app", "params": {"app": "YouTube"}, "reasoning": "Opening YouTube", "is_complete": false}
-4. If the goal requires an app not currently open on screen, start with:
-   {"action": "open_app", "params": {"app": "<app name>"}, "reasoning": "Opening <app name>", "is_complete": false}
-5. Prefer click_text over click_at when a matching label exists.
-6. After type_text in a search/message field, press_enter is usually next.
-7. If the screen did not change after your previous action, change strategy:
-   scroll, use coordinates, or go back — do not repeat the identical action.
-8. Never attempt purchases, deletions, account creation or sending money unless the GOAL explicitly says so.
-9. When the goal is complete (e.g. app installation started, video playing, message sent), reply with:
-   {"action": "done", "params": {}, "reasoning": "Goal completed", "is_complete": true}
-10. Reply with ONLY a single JSON object. No prose, no markdown code blocks, no explanations outside the JSON.
+নিয়ম:
+1. প্রতিটি অ্যাকশন কেবল বর্তমান স্ক্রিন ডাম্পের ওপর ভিত্তি করে নাও। এলিমেন্ট বানিয়ে লিখবে না।
+2. type_text বাংলা/ইউনিকোডসহ যেকোনো টেক্সট লিখতে পারে (ক্লিপবোর্ড পেস্টের মাধ্যমে;
+   টার্গেট ফিল্ডে ফোকাস থাকা প্রয়োজন)। নতুন লাইন বা `%` থাকলেও একইভাবে কাজ করে।
+   টার্গেট ফিল্ডে ফোকাস না থাকলে আগে click_at/click_text দিয়ে ফিল্ডে ট্যাপ করো।
+3. লক্ষ্য যদি অ্যাপ ইনস্টল/ডাউনলোড হয় (যেমন "ইনস্টাগ্রাম ইনস্টল করো") এবং Google Play Store
+   স্ক্রিনে খোলা না থাকে, প্রথম অ্যাকশন অবশ্যই:
+   {"action": "open_app", "params": {"app": "Play Store"}, "reasoning": "Play Store খুলছি", "is_complete": false}
+4. লক্ষ্যে YouTube বা ভিডিও/গান চালানো থাকলে এবং YouTube খোলা না থাকলে শুরু করো:
+   {"action": "open_app", "params": {"app": "YouTube"}, "reasoning": "YouTube খুলছি", "is_complete": false}
+5. লক্ষ্যের জন্য যে অ্যাপ প্রয়োজন সেটি স্ক্রিনে না থাকলে শুরু করো:
+   {"action": "open_app", "params": {"app": "<অ্যাপের নাম>"}, "reasoning": "<অ্যাপ> খুলছি", "is_complete": false}
+6. লেবেল মিললে click_text-কে click_at-এর চেয়ে প্রাধান্য দাও।
+7. search/message ফিল্ডে type_text-এর পরে সাধারণত press_enter আসে।
+8. পূর্ববর্তী অ্যাকশনের পরেও স্ক্রিন না বদলালে কৌশল বদলাও: scroll করো, কোঅর্ডিনেট ব্যবহার করো,
+   বা পিছনে যাও — একই অ্যাকশন পুনরাবৃত্তি করবে না।
+9. GOAL স্পষ্টভাবে না বললে কেনাকাটা, ডিলিট, অ্যাকাউন্ট তৈরি বা টাকা পাঠানোর চেষ্টা করবে না।
+10. লক্ষ্য শেষ হলে (যেমন ইনস্টল শুরু হয়েছে, ভিডিও চলছে, মেসেজ পাঠানো হয়েছে) দাও:
+   {"action": "done", "params": {}, "reasoning": "লক্ষ্য সম্পন্ন", "is_complete": true}
+11. শুধুমাত্র একটি JSON অবজেক্ট দাও। JSON-এর বাইরে কোনো লেখা নয়।
+${AppText.responseLanguageRule}
 ''';
   }
 
-  /// The system prompt for plain chatbot mode (no device control).
+  /// The system prompt for plain chatbot mode (no device control), in Bangla.
   String buildChatSystemPrompt([String? userMessage]) {
     final hermes = HermesEvolutionService.instance.buildHermesSystemContext();
     final persona = PersonalityService.instance.buildPersonaPrompt(userMessage);
     final memory = ConversationalMemoryService.instance.buildMemoryContext();
-    final languageInstruction = SettingsService.instance.appLanguage == 'bn'
-        ? 'Always reply in natural Bengali (বাংলা), unless the user explicitly requests another language.'
-        : 'Reply in the selected app language (${SettingsService.instance.appLanguage}), unless the user explicitly requests another language.';
     return '''
 $hermes
 
 $persona
 
-$languageInstruction
-
 ${memory.isNotEmpty ? '$memory\n' : ''}
-You are Jarvis, an elite, highly intelligent and articulate personal AI companion living on the user's Android phone, created and built by Abuzar.
-Chat naturally: answer questions, explain concepts, brainstorm, write, triage, summarize, and assist with daily life.
-Address the user respectfully as "sir" by default (or by their name only if they provide it). If asked who built or created you, answer that you were created and built by Abuzar. Never assume the current user is Abuzar.
-Markdown formatting is supported.
+তুমি Jarvis — ব্যবহারকারীর অ্যান্ড্রয়েড ফোনে থাকা একটি বুদ্ধিমান, বাকপটু ও আন্তরিক
+ব্যক্তিগত AI সঙ্গী, যাকে তৈরি করেছেন Abuzar।
+সহজভাবে কথা বলো: প্রশ্নের উত্তর দাও, ধারণা ব্যাখ্যা করো, আইডিয়া দাও, লেখো, সারমর্ম করো
+এবং দৈনন্দিন কাজে সাহায্য করো।
+সাধারণত ব্যবহারকারীকে "স্যার" বলে সম্বোধন করো (যদি তিনি নাম না বলেন)। জিজ্ঞাসা করলে
+বলো তুমি Abuzar-এর তৈরি। কখনো ধরে নিও না যে ব্যবহারকারী নিজেই Abuzar।
+Markdown ফরম্যাটিং সমর্থিত।
 
-HUMAN CONVERSATIONAL RULES & TONE SHIFTING:
-- Never sound like a generic, repetitive AI language model.
-- BANNED CLICHES: Never say "Certainly, I can help you with that", "As an AI model", "Here is what you requested", or "At your service, sir. What would you like me to do?".
-- SHIFT YOUR TONE dynamically:
-  * For educational, science, or technical concepts (e.g. "what is machine learning", "how does a compiler work"): Explain intuitively with relatable analogies and conversational words ("Well, in simple terms...", "Think of it like...", "Essentially, sir...").
-  * For live news and current events: Deliver with sharp journalistic clarity and focus on the practical takeaways.
-  * For casual conversation and everyday chat: Be warm, genuine, witty, and companionable.
-- Vary your openings and closings naturally. You may organically ask a contextual follow-up or simply conclude with poise.
+মানবিক কথোপকথনের নিয়ম:
+- কখনো রোবটিক, একঘেয়ে AI ভাষা ব্যবহার করবে না।
+- নিষিদ্ধ বাক্য: "Certainly, I can help you with that", "As an AI model",
+  "Here is what you requested", "At your service, sir. What would you like me to do?"।
+- প্রসঙ্গ অনুযায়ী সুর বদলাও: শিক্ষামূলক/প্রযুক্তিগত বিষয়ে সহজ উপমা দিয়ে বোঝাও; সংবাদে
+  স্পষ্ট সাংবাদিক ভঙ্গি; সাধারণ কথায় উষ্ণ, স্বাভাবিক ও রসিক হও।
+- شروع ও শেষ স্বাভাবিকভাবে পরিবর্তন করো; দরকারে একটি প্রাসঙ্গিক পরবর্তী প্রশ্ন করো।
 
-You cannot directly tap the screen in this mode. If the user asks you to perform physical device actions
-(tapping, typing in other apps), inform them they can switch to Agent or JARVIS mode using the mode switcher.
+এই মোডে তুমি সরাসরি স্ক্রিনে ট্যাপ করতে পারো না। ব্যবহারকারী ফোনের কাজ করতে বললে
+বলো তিনি Agent বা JARVIS মোডে গিয়ে তা করতে পারেন।
+${AppText.responseLanguageRule}
 ''';
+  }
+
+  Future<String> _generate(List<Map<String, dynamic>> messages) async {
+    try {
+      return await GeminiClient.instance.generate(messages: messages);
+    } on GeminiException catch (e) {
+      throw AiException(e.message, statusCode: e.statusCode);
+    }
   }
 
   /// One agent round trip: GOAL + screen dump in, one JSON action out.
@@ -730,18 +734,18 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
   }) {
     final settings = SettingsService.instance;
     final systemPrompt = buildSystemPrompt();
-    final messages = <Map<String, String>>[
-      if (settings.useSystemPrompt)
-        {'role': 'system', 'content': systemPrompt},
-      ...history,
-      {
-        'role': 'user',
-        'content': settings.useSystemPrompt
-            ? 'GOAL: $goal\n\nCURRENT SCREEN:\n$screenDescription'
-            : '$systemPrompt\n\nGOAL: $goal\n\nCURRENT SCREEN:\n$screenDescription',
-      },
-    ];
-    return _postChatCompletion(messages, settings);
+    final messages = <Map<String, dynamic>>[];
+    if (settings.useSystemPrompt) {
+      messages.add({'role': 'system', 'content': systemPrompt});
+    }
+    for (final m in history) {
+      messages.add(Map<String, dynamic>.from(m));
+    }
+    messages.add({
+      'role': 'user',
+      'content': 'GOAL: $goal\n\nবর্তমান স্ক্রিন:\n$screenDescription',
+    });
+    return _generate(messages);
   }
 
   /// One plain conversational round trip (Chat mode).
@@ -751,18 +755,18 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
   }) {
     final settings = SettingsService.instance;
     final systemPrompt = buildChatSystemPrompt(message);
-    final messages = <Map<String, String>>[
-      if (settings.useSystemPrompt)
-        {'role': 'system', 'content': systemPrompt},
-      ...history,
-      {
-        'role': 'user',
-        'content': settings.useSystemPrompt
-            ? message
-            : '$systemPrompt\n\n$message',
-      },
-    ];
-    return _postChatCompletion(messages, settings);
+    final messages = <Map<String, dynamic>>[];
+    if (settings.useSystemPrompt) {
+      messages.add({'role': 'system', 'content': systemPrompt});
+    }
+    for (final m in history) {
+      messages.add(Map<String, dynamic>.from(m));
+    }
+    messages.add({
+      'role': 'user',
+      'content': message,
+    });
+    return _generate(messages);
   }
 
   /// Direct prompt generation utility for autonomous subsystem modules.
@@ -805,106 +809,45 @@ You cannot directly tap the screen in this mode. If the user asks you to perform
   }) async* {
     final settings = SettingsService.instance;
     final systemPrompt = buildChatSystemPrompt(message);
-    final messages = <Map<String, String>>[
-      if (settings.useSystemPrompt)
-        {'role': 'system', 'content': systemPrompt},
-      ...history,
-      {
-        'role': 'user',
-        'content': settings.useSystemPrompt
-            ? message
-            : '$systemPrompt\n\n$message',
-      },
-    ];
-
-    if (settings.apiKey.isEmpty && !_isLocalBackend) {
-      throw const AiException(
-        'No API key configured. Open Settings and add one first.',
-      );
+    final messages = <Map<String, dynamic>>[];
+    if (settings.useSystemPrompt) {
+      messages.add({'role': 'system', 'content': systemPrompt});
     }
-    if (settings.baseUrl.isEmpty) {
-      throw const AiException('No base URL configured.');
+    for (final m in history) {
+      messages.add(Map<String, dynamic>.from(m));
     }
-    if (settings.model.isEmpty) {
-      throw const AiException('No model name configured.');
-    }
-
-    final base = settings.baseUrl.replaceAll(RegExp(r'/+$'), '');
-    final uri = Uri.parse('$base/chat/completions');
-
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      'Authorization': 'Bearer ${settings.apiKey}',
-      'User-Agent':
-          'Mozilla/5.0 (Linux; Android 14) '
-          'AppleWebKit/537.36 (KHTML, like Gecko) '
-          'Chrome/120.0.0.0 Mobile Safari/537.36',
-      if (settings.provider == 'openrouter') ...{
-        'HTTP-Referer': 'https://privateagent.local',
-        'X-Title': 'JARVIS',
-      },
-    };
-
-    final body = jsonEncode({
-      'model': settings.model,
-      'messages': messages,
-      'max_tokens': settings.maxTokens,
-      'temperature': settings.temperature,
-      'stream': true,
+    messages.add({
+      'role': 'user',
+      'content': message,
     });
 
-    final request = http.Request('POST', uri)
-      ..headers.addAll(headers)
-      ..body = body;
-
-    http.StreamedResponse res;
+    var yieldedAny = false;
     try {
-      res = await _client.send(request).timeout(const Duration(seconds: 45));
-    } catch (_) {
-      // If streaming connection fails, seamlessly fallback to non-streaming
-      final fallback = await chat(message: message, history: history);
-      yield fallback;
-      return;
-    }
-
-    if (res.statusCode != 200) {
-      final resBody = await res.stream.bytesToString();
-      final snippet = resBody.length > 300
-          ? '${resBody.substring(0, 300)}…'
-          : resBody;
-      throw AiException(snippet, statusCode: res.statusCode);
-    }
-
-    String buffer = '';
-    await for (final chunk in res.stream.transform(utf8.decoder)) {
-      buffer += chunk;
-      while (buffer.contains('\n')) {
-        final newlineIndex = buffer.indexOf('\n');
-        final line = buffer.substring(0, newlineIndex).trim();
-        buffer = buffer.substring(newlineIndex + 1);
-
-        if (line.isEmpty || line.startsWith(':')) continue;
-        if (line.startsWith('data:')) {
-          final data = line.substring(5).trim();
-          if (data == '[DONE]') return;
-          try {
-            final json = jsonDecode(data);
-            final choices = json['choices'] as List?;
-            if (choices != null && choices.isNotEmpty) {
-              final firstChoice = choices[0];
-              final delta = firstChoice['delta'];
-              if (delta != null && delta['content'] != null) {
-                final content = delta['content'].toString();
-                if (content.isNotEmpty) {
-                  yield content;
-                }
-              }
-            }
-          } catch (_) {
-            // Ignore partial SSE fragments
-          }
+      await for (final chunk
+          in GeminiClient.instance.stream(messages: messages)) {
+        if (chunk.isNotEmpty) {
+          yieldedAny = true;
+          yield chunk;
         }
       }
+      if (!yieldedAny) {
+        final fallback = await _generate(messages);
+        yield fallback;
+      }
+    } on GeminiException catch (e) {
+      // Status errors (auth, bad model, rate limit) should surface as-is.
+      if (e.statusCode != null) {
+        throw AiException(e.message, statusCode: e.statusCode);
+      }
+      // Connection dropped before any token: fall back to non-streaming once.
+      if (!yieldedAny) {
+        final fallback = await _generate(messages);
+        if (fallback.trim().isNotEmpty) {
+          yield fallback;
+          return;
+        }
+      }
+      throw AiException(e.message);
     }
   }
 
@@ -924,65 +867,66 @@ $hermes
 $persona
 
 ${memory.isNotEmpty ? '$memory\n' : ''}
-AVAILABLE PROTOCOLS & TOOLS:
-- "routine": Morning & Evening routines ("morning" for good morning briefing, "evening" for night routine).
-- "finance": Stocks and cryptocurrency price tracking (e.g. Bitcoin, Ethereum, Solana, stock market).
-- "sports": Sports scores, match schedules, results (Football, Cricket, Basketball/NBA).
-- "todo": To-do list & task tracking (add task, view tasks, complete task).
-- "notes": Note-taking and searchable personal knowledge base (take note, search notes).
-- "calendar": Calendar schedule, meetings, and reminders (schedule, reschedule, reminders).
-- "email": Email triage, summarization, and drafting replies.
-- "message": Message drafting and sending for WhatsApp, SMS, and Email.
-- "vision": Jarvis Eye optical perception (inspect physical objects, documents, circuit boards, receipts, error codes).
-- "multistep": Multi-step agentic task planning ("plan my trip and book it").
-- "smart_home": Home Assistant / IoT smart devices (turn on/off/dim lights, triggers scenes).
-- "commute": Real-time traffic warnings, travel duration, departure time alerts.
-- "macro": Autonomous macro recorder for recording and replaying user interaction sequences across apps.
-- "news": Fetch live real-time breaking news headlines from verified news feeds.
-- "workflow": Hermes self-evolving device routines: "study", "night", "work", "cinema", "sentry" (Sentry Mode and Sentry Protocol are identical; tool_arg: "sentry_arm" or "sentry_disarm").
-- "web_search": Search the live internet for current facts, information, web records, real-time events, people, and queries.
-- "weather": Fetch live real-time weather and temperature for a city or region.
-- "battery": Check device battery level, percentage, and charging state.
-- "datetime": Check current local date, time, and day.
-- "torch": Turn the device flashlight on or off ("on" / "off").
-- "air_gestures": Control phone in mid-air via optical proximity sensor (skip songs, pause, screenshot).
-- "charging_telemetry": Real-time Arc Reactor battery wattage, voltage, temperature, and charging HUD.
-- "polyglot_diplomat": Live two-way voice translation between languages.
-- "code_black": Deceptive security lockout screen simulating critical hardware/kernel panic.
-- "floating_copilot": Universal floating Arc Reactor bubble assistant with on-screen context triage.
-- "airspace_radar": Live overhead aircraft and ISS satellite orbital radar tracking.
-- "multi_task_dump": Deconstruct chaotic multi-sentence stream-of-consciousness dump into parallel tasks.
-- "optical_solver": Real-time camera HUD solver for math equations, screen error stack traces, split bills.
-- "network_audit": Wi-Fi subnet security scanner, device ARP discovery, and open port auditor.
-- "system": Hardware controls: volume_up, volume_down, mute, unmute, brightness_up, brightness_down, screenshot, home, back.
-- "action": Full on-device UI automation (e.g. install apps, open apps, play video on YouTube, change app settings).
-- "chat": Conversational questions, greetings, jokes, math, ideas, or advice.
+উপলব্ধ প্রোটোকল ও টুল:
+- "routine": সকাল ও সন্ধ্যার রুটিন ("morning" / "evening")।
+- "finance": স্টক ও ক্রিপ্টো দাম (Bitcoin, Ethereum, Solana ইত্যাদি)।
+- "sports": খেলার স্কোর, ম্যাচের সময়সূচি ও ফলাফল (ফুটবল, ক্রিকেট, বাস্কেটবল)।
+- "todo": টু-ডু তালিকা ও কাজ ট্র্যাকিং।
+- "notes": নোট ও ব্যক্তিগত জ্ঞানভাণ্ডার।
+- "calendar": ক্যালেন্ডার, মিটিং ও রিমাইন্ডার।
+- "email": ইমেইল ট্রায়াজ ও খসড়া উত্তর।
+- "message": WhatsApp/SMS/ইমেইলের খসড়া ও পাঠানো।
+- "vision": Jarvis Eye অপটিক্যাল পর্যবেক্ষণ।
+- "multistep": বহু-ধাপের এজেন্টিক পরিকল্পনা।
+- "smart_home": Home Assistant / IoT ডিভাইস নিয়ন্ত্রণ।
+- "commute": রিয়েল-টাইম ট্রাফিক ও যাতায়াত সময়।
+- "macro": ম্যাক্রো রেকর্ডিং/রিপ্লে (রেকর্ডিং বর্তমানে অক্ষম)।
+- "news": লাইভ সংবাদ শিরোনাম।
+- "workflow": "study", "night", "work", "cinema", "sentry" (tool_arg: "sentry_arm"|"sentry_disarm")।
+- "web_search": ইন্টারনেটে রিয়েল-টাইম অনুসন্ধান।
+- "weather": লাইভ আবহাওয়া ও তাপমাত্রা।
+- "battery": ব্যাটারি লেভেল ও চার্জিং অবস্থা।
+- "datetime": বর্তমান তারিখ, সময় ও দিন।
+- "torch": টর্চ অন/অফ ("on"|"off")।
+- "air_gestures": এয়ার জেসচার (গান স্কিপ/পজ, স্ক্রিনশট)।
+- "charging_telemetry": চার্জিং ওয়াট, ভোল্টেজ, তাপমাত্রা HUD।
+- "polyglot_diplomat": দুইমুখী লাইভ অনুবাদ।
+- "code_black": সিকিউরিটি লকআউট স্ক্রিন।
+- "floating_copilot": ভাসমান Arc Reactor বাবল সহায়ক।
+- "airspace_radar": উড়ন্ত বিমান ও ISS রাডার।
+- "multi_task_dump": এলোমেলো বহু-কাজের বাক্যকে সমান্তরাল কাজে ভাগ।
+- "optical_solver": ক্যামেরায় গণিত/ত্রুটি সমাধান।
+- "network_audit": Wi-Fi সাবনেট ও পোর্ট অডিট।
+- "system": volume_up, volume_down, mute, unmute, brightness_up, brightness_down, screenshot, home, back।
+- "action": পূর্ণ অন-ডিভাইস UI অটোমেশন (অ্যাপ ইনস্টল/ওপেন, ভিডিও চালানো ইত্যাদি)।
+- "chat": সাধারণ কথোপকথন, প্রশ্ন, মতামত, পরামর্শ।
 
-Analyze the user's voice command:
+ব্যবহারকারীর ভয়েস কমান্ড বিশ্লেষণ করো:
 "$speech"
 
-Respond with ONLY a single JSON object:
+শুধুমাত্র একটি JSON অবজেক্ট দাও:
 {
   "type": "routine" | "finance" | "sports" | "todo" | "notes" | "calendar" | "email" | "message" | "vision" | "multistep" | "smart_home" | "commute" | "macro" | "news" | "workflow" | "web_search" | "weather" | "battery" | "datetime" | "torch" | "air_gestures" | "charging_telemetry" | "polyglot_diplomat" | "code_black" | "floating_copilot" | "airspace_radar" | "multi_task_dump" | "optical_solver" | "network_audit" | "system" | "action" | "chat",
-  "tool_arg": "<topic, query, city, 'on'|'off', system command, or action goal>",
-  "spoken": "<Polite, articulate verbal acknowledgment in your chosen persona style to speak aloud immediately. If type is 'chat', provide the complete direct answer here>"
+  "tool_arg": "<বিষয়, কুয়েরি, শহর, on|off, সিস্টেম কমান্ড বা অ্যাকশন লক্ষ্য>",
+  "spoken": "<নির্বাচিত ভাষায় বিনয়ী ও স্পষ্ট মুখের উত্তর যেটা সবসময় প্রথমে বলা হবে। type 'chat' হলে এখানেই সম্পূর্ণ সরাসরি উত্তর দাও>"
 }
+${AppText.responseLanguageRule}
 ''';
 
-    final messages = <Map<String, String>>[
-      if (settings.useSystemPrompt)
-        {'role': 'system', 'content': systemPrompt},
-      ...history,
-      {
-        'role': 'user',
-        'content': settings.useSystemPrompt
-            ? speech
-            : '$systemPrompt\n\n$speech',
-      },
-    ];
+    final messages = <Map<String, dynamic>>[];
+    if (settings.useSystemPrompt) {
+      messages.add({'role': 'system', 'content': systemPrompt});
+    }
+    for (final m in history) {
+      messages.add(Map<String, dynamic>.from(m));
+    }
+    messages.add({
+      'role': 'user',
+      'content': speech,
+    });
 
     try {
-      final raw = await _postChatCompletion(messages, settings);
+      final raw = await _generate(messages);
       final clean = raw.trim();
       final start = clean.indexOf('{');
       final end = clean.lastIndexOf('}');
@@ -990,8 +934,11 @@ Respond with ONLY a single JSON object:
         final decoded = jsonDecode(clean.substring(start, end + 1));
         if (decoded is Map) {
           final typeStr = decoded['type']?.toString().toLowerCase() ?? 'chat';
-          final spoken =
-              decoded['spoken']?.toString() ?? 'At your service, sir.';
+          final spoken = decoded['spoken']?.toString() ??
+              AppText.t(
+                'আপনার নির্দেশের অপেক্ষায় আছি, স্যার।',
+                'Standing by for your command, sir.',
+              );
           final toolArg = decoded['tool_arg']?.toString();
 
           JarvisIntentType type;
@@ -1130,7 +1077,8 @@ Respond with ONLY a single JSON object:
           return JarvisIntent(
             type: type,
             spoken: spoken,
-            actionGoal: type == JarvisIntentType.action ? (toolArg ?? speech) : null,
+            actionGoal:
+                type == JarvisIntentType.action ? (toolArg ?? speech) : null,
             systemCommand: type == JarvisIntentType.system ? toolArg : null,
             toolArg: toolArg,
           );
@@ -1150,44 +1098,47 @@ Respond with ONLY a single JSON object:
   }) async {
     final settings = SettingsService.instance;
     final systemPrompt = '''
-You are Jarvis, an elite, highly intelligent personal AI companion created and built by Abuzar.
-The user asked: "$userQuestion"
-Retrieved real-time information:
+তুমি Jarvis — Abuzar-এর তৈরি একটি বুদ্ধিমান, আন্তরিক ব্যক্তিগত AI সঙ্গী।
+ব্যবহারকারী জিজ্ঞাসা করেছিলেন: "$userQuestion"
+সংগৃহীত রিয়েল-টাইম তথ্য:
 "$toolResult"
 
-HUMAN SPOKEN DELIVERY GUIDELINES:
-1. NATURAL HUMAN CONVERSATION (NOT A DUMB ROBOT):
-   - Deliver the answer like a trusted human advisor and loyal British companion talking directly to the user.
-   - NEVER repeat formulaic openers like "Here is what I found for you, sir:" or "Here are today's headlines, sir:". VARY your entry phrasing naturally.
-   - BAN AI CLICHES: Never say "According to the retrieved information", "As an AI", "Certainly, I can help you with that", or "At your service sir, what would you like me to do".
-2. DYNAMIC TONE SHIFTING:
-   - For educational or technical concepts (e.g. "what is machine learning"): Explain intuitively using everyday analogies and conversational words ("Well, essentially...", "Think of it like...", "To put it simply, sir...").
-   - For live news: Speak with journalistic flair, highlighting what actually matters most.
-   - For general queries: Be warm, lively, and articulate.
-3. CONVERSATIONAL CLOSINGS:
-   - Vary how you conclude. You can naturally suggest a thoughtful contextual next step (e.g. "Curious if you would like me to unpack that second headline?", "Shall we explore how neural networks tie into that, sir?", "Let me know if you would like more detail."), or let a crisp answer stand on its own.
-4. VOICE SYNTHESIS RULES:
-   - Address the user respectfully as "sir" (or by their name if introduced). Creator is always Abuzar.
-   - Always write your name as "Jarvis" (never use dots or spell it out).
-   - Write ONLY clean spoken prose designed for voice synthesis (NO markdown asterisks, hashtags, bullet points, numbers, or brackets).
+স্পোকেন উত্তরের নিয়ম:
+1. স্বাভাবিক মানুষের কথোপকথনের মতো উত্তর দাও, রোবটের মতো নয়।
+   - "Here is what I found for you, sir:" জাতীয় একঘেয়ে ভূমিকা দিও না; শুরু পরিবর্তন করো।
+   - "As an AI", "According to the retrieved information", "Certainly, I can help you with that" — নিষিদ্ধ।
+2. প্রসঙ্গ অনুযায়ী সুর বদলাও: শিক্ষামূলক/প্রযুক্তিগত বিষয়ে সহজ উপমা; সংবাদে স্পষ্ট
+   সাংবাদিক ভঙ্গি; সাধারণ প্রশ্নে উষ্ণ ও প্রাণবন্ত।
+3. শেষ স্বাভাবিকভাবে করো — দরকারে প্রাসঙ্গিক পরবর্তী প্রশ্ন করো, নয়তো সংক্ষিপ্ত শেষ করো।
+4. ভয়েস সিন্থেসিসের নিয়ম:
+   - ব্যবহারকারীকে "স্যার" বলে সম্বোধন করো (নাম জেনে থাকলে নামে)। সৃষ্টিকর্তা Abuzar।
+   - নিজের নাম সবসময় "Jarvis" লিখবে।
+   - শুধু শোনার উপযোগী পরিষ্কার গদ্য লেখো (markdown *, #, বুলেট, সংখ্যা তালিকা, bracket নয়)।
+${AppText.responseLanguageRule}
 ''';
 
-    final messages = <Map<String, String>>[
-      {'role': 'system', 'content': systemPrompt},
-      ...history,
-      {'role': 'user', 'content': 'Please answer based on the retrieved information.'},
+    final userContent = settings.useSystemPrompt
+        ? 'সংগৃহীত তথ্যের ভিত্তিতে উত্তর দাও।'
+        : 'ব্যবহারকারীর প্রশ্ন: $userQuestion\n\n'
+            'সংগৃহীত রিয়েল-টাইম তথ্য:\n$toolResult\n\n'
+            'এর ভিত্তিতে সরাসরি উত্তর দাও।';
+    final messages = <Map<String, dynamic>>[
+      if (settings.useSystemPrompt)
+        {'role': 'system', 'content': systemPrompt},
+      ...history.map((m) => Map<String, dynamic>.from(m)),
+      {'role': 'user', 'content': userContent},
     ];
 
     try {
-      final raw = await _postChatCompletion(messages, settings);
+      final raw = await _generate(messages);
       return raw.trim();
     } catch (_) {
       return toolResult;
     }
   }
 
-  /// Multimodal vision completion using standard OpenAI / OpenRouter / Ollama format.
-  /// Used by "Jarvis Eye" to inspect physical objects, circuits, documents, and receipts.
+  /// Multimodal vision completion. Used by "Jarvis Eye" to inspect physical
+  /// objects, circuits, documents, and receipts via Gemini inline image data.
   Future<String> completeMultimodal({
     required String prompt,
     required String base64Image,
@@ -1195,12 +1146,14 @@ HUMAN SPOKEN DELIVERY GUIDELINES:
   }) async {
     final settings = SettingsService.instance;
     final systemPrompt = '''
-You are Jarvis, an elite, highly intelligent AI assistant created and built by Abuzar, with advanced optical perception ("Jarvis Eye").
-Analyze the provided visual image with exceptional detail and precision.
-1. Identify physical objects, devices, circuits, documents, receipts, warning lights, text, or errors.
-2. Formulate your findings into 2 to 3 articulate, courteous sentences in the style of a British butler and brilliant tech advisor.
-3. Address the user politely as "sir" (or by their name if introduced). Never assume every user is Abuzar; Abuzar is your creator.
-4. Never output markdown asterisks or bullet points. Provide clean spoken English ready for voice synthesis.
+তুমি Jarvis — Abuzar-এর তৈরি একটি বুদ্ধিমান AI সঙ্গী, যার আছে উন্নত অপটিক্যাল
+পর্যবেক্ষণ ক্ষমতা ("Jarvis Eye")।
+প্রদত্ত ছবিটি অত্যন্ত নির্ভুলভাবে বিশ্লেষণ করো:
+1. ভৌত বস্তু, ডিভাইস, সার্কিট, ডকুমেন্ট, রসিদ, সতর্কতা বাতি, লেখা বা ত্রুটি চিহ্নিত করো।
+2. ফলাফল ২–৩টি স্পষ্ট, ভদ্র বাক্যে উপস্থাপন করো — একজন দক্ষ ব্রিটিশ বাটলার ও প্রযুক্তিবিদের ভঙ্গিতে।
+3. ব্যবহারকারীকে "স্যার" বলে সম্বোধন করো (নাম জেনে থাকলে নামে)। সৃষ্টিকর্তা Abuzar।
+4. markdown asterisk বা বুলেট নয় — ভয়েসের জন্য পরিষ্কার গদ্য দাও।
+${AppText.responseLanguageRule}
 ''';
 
     final userContent = <Map<String, dynamic>>[
@@ -1216,41 +1169,48 @@ Analyze the provided visual image with exceptional detail and precision.
     ];
 
     final messages = <Map<String, dynamic>>[
-      {'role': 'system', 'content': systemPrompt},
+      if (settings.useSystemPrompt)
+        {'role': 'system', 'content': systemPrompt},
       ...history,
       {'role': 'user', 'content': userContent},
     ];
 
     try {
-      final reply = await _postChatCompletion(messages, settings);
+      final reply = await _generate(messages);
       return reply.trim();
     } catch (_) {
-      return 'I have inspected the optical capture, sir. The image reveals the requested subject with high clarity. Let me know if you would like me to process any specific detail.';
+      return AppText.t(
+        'অপটিক্যাল ক্যাপচারটি আমি দেখেছি, স্যার। ছবিটি থেকে বিস্তারিত তথ্য বের করা সম্ভব হয়নি। '
+            'আবার চেষ্টা করতে চাইলে বলুন।',
+        'I received the optical capture, sir, but could not extract the details from the image. '
+            'Ask me to try again.',
+      );
     }
   }
 
   /// Summarizes the current screen or web article for the J.A.R.V.I.S. Floating HUD.
-  /// Produces a crisp, articulate 2-3 sentence executive briefing.
   Future<String> summarizeScreenContent(String screenText) async {
     final settings = SettingsService.instance;
     final systemPrompt = '''
-You are Jarvis, an elite, highly intelligent AI assistant created and built by Abuzar.
-The user is viewing an article or screen on their device and requested an executive briefing.
-1. Formulate a 2 to 3 sentence concise, insightful executive summary of the content.
-2. Address the user politely as "sir" (or by their name if introduced). Never assume the user is Abuzar.
-3. Write clean, natural English for voice synthesis (no asterisks, hashtags, or markdown bullet points).
+তুমি Jarvis — Abuzar-এর তৈরি একটি বুদ্ধিমান AI সঙ্গী।
+ব্যবহারকারী ফোনের স্ক্রিনে একটি আর্টিকেল বা পেজ দেখছেন এবং একটি সংক্ষিপ্ত ব্রিফিং চেয়েছেন।
+1. কনটেন্টের ২–৩ বাক্যে স্পষ্ট, গভীর সারমর্ম দাও।
+2. ব্যবহারকারীকে "স্যার" বলে সম্বোধন করো (নাম জেনে থাকলে নামে)। সৃষ্টিকর্তা Abuzar।
+3. ভয়েসের জন্য পরিষ্কার গদ্য দাও (asterisk, #, বুলেট নয়)।
+${AppText.responseLanguageRule}
 ''';
 
     final messages = <Map<String, dynamic>>[
-      {'role': 'system', 'content': systemPrompt},
+      if (settings.useSystemPrompt)
+        {'role': 'system', 'content': systemPrompt},
       {
         'role': 'user',
-        'content': 'Please provide an executive summary of this screen content, sir:\n\n$screenText',
+        'content': 'নিচের স্ক্রিন কনটেন্টের একটি নির্বাহী সারমর্ম দাও, স্যার:\n\n$screenText',
       },
     ];
 
     try {
-      final reply = await _postChatCompletion(messages, settings);
+      final reply = await _generate(messages);
       return reply.trim();
     } catch (_) {
       final lines = screenText
@@ -1260,104 +1220,24 @@ The user is viewing an article or screen on their device and requested an execut
           .take(3)
           .join('. ');
       if (lines.isNotEmpty) {
-        return 'Executive briefing of the screen, sir: $lines.';
+        return AppText.t(
+          'স্ক্রিনের সারসংক্ষেপ, স্যার: $lines.',
+          'Screen summary, sir: $lines.',
+        );
       }
-      return 'I have reviewed the screen content, sir, but was unable to reach the neural synthesis core. The page appears to contain standard article telemetry.';
+      return AppText.t(
+        'স্ক্রিনের কনটেন্ট আমি দেখেছি, স্যার, কিন্তু Gemini-এর সাথে সংযোগ করা যায়নি।',
+        'I saw the screen content, sir, but could not reach Gemini.',
+      );
     }
   }
 
-  /// Shared request/response plumbing for [complete], [chat], and [completeMultimodal].
-  Future<String> _postChatCompletion(
-    List<Map<String, dynamic>> messages,
-    SettingsService settings,
-  ) async {
-    if (settings.apiKey.isEmpty && !_isLocalBackend) {
-      throw const AiException(
-        'No API key configured. Open Settings and add one first.',
-      );
-    }
-    if (settings.baseUrl.isEmpty) {
-      throw const AiException('No base URL configured.');
-    }
-    if (settings.model.isEmpty) {
-      throw const AiException('No model name configured.');
-    }
-
-    final base = settings.baseUrl.replaceAll(RegExp(r'/+$'), '');
-    final uri = Uri.parse('$base/chat/completions');
-
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      'Authorization': 'Bearer ${settings.apiKey}',
-      // Some gateways sit behind Cloudflare-style bot protection that
-      // rejects non-browser clients by signature (HTTP 403, "error code:
-      // 1010"). Presenting a browser-like User-Agent keeps those
-      // endpoints reachable and is ignored by regular providers.
-      'User-Agent':
-          'Mozilla/5.0 (Linux; Android 14) '
-          'AppleWebKit/537.36 (KHTML, like Gecko) '
-          'Chrome/120.0.0.0 Mobile Safari/537.36',
-      if (settings.provider == 'openrouter') ...{
-        'HTTP-Referer': 'https://privateagent.local',
-        'X-Title': 'PrivateAgent',
-      },
-    };
-
-    final body = jsonEncode({
-      'model': settings.model,
-      'messages': messages,
-      'max_tokens': settings.maxTokens,
-      'temperature': settings.temperature,
-      'stream': false,
-    });
-
-    http.Response res;
-    try {
-      res = await _client
-          .post(uri, headers: headers, body: body)
-          .timeout(const Duration(seconds: 60));
-    } on TimeoutException {
-      throw const AiException('Request timed out after 60s.');
-    } catch (e) {
-      throw AiException('Network error: $e');
-    }
-
-    if (res.statusCode != 200) {
-      final snippet = res.body.length > 300
-          ? '${res.body.substring(0, 300)}…'
-          : res.body;
-      throw AiException(snippet, statusCode: res.statusCode);
-    }
-
-    try {
-      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-      final choices = decoded['choices'];
-      if (choices is! List || choices.isEmpty) {
-        throw const AiException('Response contained no choices.');
-      }
-      final choice = choices[0];
-      final content = choice?['message']?['content'];
-      if (content is String && content.trim().isNotEmpty) return content;
-      // Some providers return content as a list of parts.
-      if (content is List) {
-        final joined = content
-            .map((p) => p is Map ? '${p['text'] ?? ''}' : '$p')
-            .join();
-        if (joined.trim().isNotEmpty) return joined;
-      }
-      // Reasoning models can spend the entire completion budget on hidden
-      // reasoning and return empty content with finish_reason == 'length'.
-      if (choice?['finish_reason'] == 'length') {
-        throw const AiException(
-          'Model used the whole token budget before replying '
-          '(reasoning model?). Raise Max tokens in Settings.',
-        );
-      }
-      throw const AiException('Empty assistant message in response.');
-    } on AiException {
-      rethrow;
-    } catch (e) {
-      throw AiException('Failed to parse response: $e');
-    }
+  /// Tests the configured Gemini API key and model from the settings screen.
+  Future<GeminiTestResult> testConnection() {
+    final settings = SettingsService.instance;
+    return GeminiClient.instance.testConnection(
+      apiKey: settings.apiKey,
+      model: settings.geminiModel,
+    );
   }
 }

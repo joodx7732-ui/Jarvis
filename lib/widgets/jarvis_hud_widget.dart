@@ -2,8 +2,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../services/air_gesture_service.dart';
+import '../services/app_localization.dart';
 import '../services/jarvis_service.dart';
 import '../services/macro_recorder_service.dart';
 import '../services/proactive_agent_service.dart';
@@ -391,6 +393,11 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
                                   onTap: () async {
                                     HapticFeedback.mediumImpact();
                                     final next = !isAlwaysOn;
+                                    if (next) {
+                                      // Explicit tap: only here do we ask for mic access.
+                                      final status = await Permission.microphone.request();
+                                      if (!status.isGranted) return;
+                                    }
                                     await SettingsService.instance.setJarvisAlwaysOn(next);
                                     if (next) {
                                       JarvisService.instance.ensureAlwaysOnRunning();
@@ -653,16 +660,16 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
                               listenable: MacroRecorderService.instance,
                               builder: (context, _) {
                                 final isRec = MacroRecorderService.instance.isRecording;
-                                final color = isRec ? const Color(0xFFFF5252) : const Color(0xFFBA68C8);
+                                final color = isRec
+                                    ? const Color(0xFFFF5252)
+                                    : Colors.grey;
                                 return GestureDetector(
-                                  onTap: () {
-                                    HapticFeedback.mediumImpact();
-                                    if (isRec) {
-                                      _jarvis.processCommand('save macro');
-                                    } else {
-                                      _jarvis.processCommand('record macro Custom Task');
-                                    }
-                                  },
+                                  onTap: isRec
+                                      ? () {
+                                          HapticFeedback.mediumImpact();
+                                          _jarvis.processCommand('save macro');
+                                        }
+                                      : null,
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                                     decoration: BoxDecoration(
@@ -683,7 +690,7 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
                                         ),
                                         const SizedBox(width: 5),
                                         Text(
-                                          isRec ? 'SAVE' : 'MACRO',
+                                          isRec ? 'SAVE' : 'MACRO OFF',
                                           style: TextStyle(
                                             color: color,
                                             fontSize: 9.5,
@@ -1176,18 +1183,20 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
     switch (_jarvis.phase) {
       case JarvisPhase.listening:
         color = const Color(0xFF00E5FF);
-        label = 'LISTENING';
+        label = AppText.status('LISTENING');
         icon = Icons.graphic_eq_rounded;
         break;
       case JarvisPhase.thinking:
         color = const Color(0xFFFFD700);
-        label = 'COMPUTING';
+        label = AppText.status('COMPUTING');
         icon = Icons.psychology_outlined;
         break;
       case JarvisPhase.executing:
         color = const Color(0xFFFF9100);
         final step = _jarvis.currentStep;
-        label = step > 0 ? 'AUTOMATION STEP #$step' : 'TASK IN PROGRESS';
+        label = step > 0
+            ? AppText.status('AUTOMATION STEP #$step')
+            : AppText.status('TASK IN PROGRESS');
         icon = Icons.bolt_rounded;
         break;
       default:

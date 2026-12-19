@@ -27,7 +27,7 @@ class FormFillingService {
     await VoiceService.instance.speak(ack);
 
     try {
-      // 1. Dump current accessibility tree
+      // 1. Dump current UI tree via root
       final nodes = await _automation.dumpScreen();
       if (nodes.isEmpty) {
         return 'I was unable to detect any interface elements on the current screen, sir.';

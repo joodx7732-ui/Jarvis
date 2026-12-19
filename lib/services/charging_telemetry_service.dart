@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'gemini_tts_service.dart';
+import 'edge_tts_service.dart';
 
 /// ⚡ Arc Reactor Charging Telemetry Service
 ///
@@ -12,7 +12,7 @@ class ChargingTelemetryService extends ChangeNotifier {
   ChargingTelemetryService._();
 
   static final ChargingTelemetryService instance = ChargingTelemetryService._();
-  static const MethodChannel _channel = MethodChannel('com.privateagent/accessibility');
+  static const MethodChannel _channel = MethodChannel('com.privateagent/native');
 
   bool _isCharging = false;
   int _batteryLevel = -1;
@@ -71,13 +71,13 @@ class ChargingTelemetryService extends ChangeNotifier {
       if (_voiceAnnouncements) {
         final wattStr = _wattage > 0 ? '${_wattage.toStringAsFixed(1)} Watts' : 'nominal levels';
         final tempStr = _temperatureC > 0 ? ', core temperature at ${_temperatureC.toStringAsFixed(1)}° Celsius' : '';
-        unawaited(GeminiTtsService.instance.speak(
+        unawaited(EdgeTtsService.instance.speak(
           'Arc reactor coupled, sir. Energy intake active at $wattStr. Power cells at $_batteryLevel percent$tempStr.',
         ));
       }
     } else {
       if (_voiceAnnouncements) {
-        unawaited(GeminiTtsService.instance.speak(
+        unawaited(EdgeTtsService.instance.speak(
           'Arc reactor decoupled, sir. System running on internal reserves at $_batteryLevel percent power.',
         ));
       }

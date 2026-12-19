@@ -79,12 +79,13 @@ class _OverlayAppState extends State<OverlayApp>
   }
 
   void _onMainAppEvent(dynamic event) {
-    if (event is! String) return;
+    if (!mounted || event is! String) return;
     try {
       final decoded = jsonDecode(event);
       if (decoded is! Map) return;
 
       final type = decoded['type'];
+      if (!mounted) return;
       if (type == 'jarvis_state') {
         setState(() {
           _jarvisPhase = decoded['phase']?.toString() ?? _jarvisPhase;
@@ -110,16 +111,26 @@ class _OverlayAppState extends State<OverlayApp>
   }
 
   Future<void> _expand() async {
+    if (!mounted) return;
     setState(() => _expanded = true);
-    await FlutterOverlayWindow.resizeOverlay(
-        _panelWidth, _panelHeight, false);
-    await FlutterOverlayWindow.updateFlag(OverlayFlag.focusPointer);
+    try {
+      await FlutterOverlayWindow.resizeOverlay(
+          _panelWidth, _panelHeight, false);
+      await FlutterOverlayWindow.updateFlag(OverlayFlag.focusPointer);
+    } catch (e) {
+      debugPrint('[OverlayApp] expand failed: $e');
+    }
   }
 
   Future<void> _collapse() async {
+    if (!mounted) return;
     setState(() => _expanded = false);
-    await FlutterOverlayWindow.updateFlag(OverlayFlag.defaultFlag);
-    await FlutterOverlayWindow.resizeOverlay(_bubbleSize, _bubbleSize, true);
+    try {
+      await FlutterOverlayWindow.updateFlag(OverlayFlag.defaultFlag);
+      await FlutterOverlayWindow.resizeOverlay(_bubbleSize, _bubbleSize, true);
+    } catch (e) {
+      debugPrint('[OverlayApp] collapse failed: $e');
+    }
   }
 
   @override

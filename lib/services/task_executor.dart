@@ -12,6 +12,7 @@ import '../models/task_history_entry.dart';
 import '../models/task_step.dart';
 import 'ai_service.dart';
 import 'app_launcher_service.dart';
+import 'app_localization.dart';
 import 'recovery_engine.dart';
 import 'screen_automation_service.dart';
 import 'settings_service.dart';
@@ -23,7 +24,7 @@ enum ExecutorState { idle, running, paused }
 
 /// The heart of PrivateAgent: the observe -> think -> act feedback loop.
 ///
-/// 1. Verifies the accessibility service is enabled.
+/// 1. Verifies root access is available.
 /// 2. Tries skill-memory replay (macro) before spending LLM tokens.
 /// 3. Otherwise loops: dump screen -> ask LLM for one JSON action ->
 ///    execute -> repeat, with step caps, repeat-action detection and a
@@ -203,7 +204,7 @@ class TaskExecutor extends ChangeNotifier {
 
   /// Sends a plain chat message and logs the LLM reply into the
   /// transcript. Unlike [executeTask] this never reads the screen,
-  /// never touches the accessibility service and never replays skills.
+  /// never touches the root screen bridge and never replays skills.
   Future<void> sendChatMessage(String text) async {
     final message = text.trim();
     if (message.isEmpty || isBusy || _chatBusy) return;
@@ -293,12 +294,12 @@ class TaskExecutor extends ChangeNotifier {
 
     TaskStatus status = TaskStatus.failed;
     try {
-      // 1. Accessibility gate.
-      if (!await _automation.isServiceEnabled()) {
+      // 1. Root gate (screen control runs through root, not Accessibility).
+      if (!await _automation.isRootReady()) {
         _log(
           ChatMessage.error(
-            'Accessibility service is OFF. Enable "PrivateAgent Screen '
-            'Control" in system settings, then retry.',
+            AppText.t('রুট অ্যাক্সেস নেই। ডিভাইসে রুট চালু করে আবার চেষ্টা করুন।',
+                'No root access. Enable root on the device and try again.'),
           ),
         );
         return status;

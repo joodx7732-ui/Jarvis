@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../services/app_usage_service.dart';
 import '../../services/commute_traffic_service.dart';
@@ -241,7 +242,7 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
                     theme: theme,
                     title: 'Jarvis',
                     subtitle: '3D Iron Man Hologram Suit',
-                    icon: Icons.accessibility_new_rounded,
+                    icon: Icons.developer_mode_rounded,
                     isSelected: currentStyle == JarvisScreenStyle.jarvis,
                     onTap: () async {
                       await _settings.setJarvisScreenStyle(JarvisScreenStyle.jarvis);
@@ -364,18 +365,27 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
                 style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
               ),
               subtitle: const Text(
-                'Desk mode: listens silently in the background, ignores room chatter, and wakes on "Hey Jarvis"',
+                'Desk mode: listens silently while the app is open, ignores room chatter, and wakes on "Hey Jarvis"',
                 style: TextStyle(fontSize: 12),
               ),
               value: _settings.jarvisAlwaysOn,
               onChanged: (val) async {
+                if (val) {
+                  // Explicit user action: request mic access here, never at startup.
+                  final status = await Permission.microphone.request();
+                  if (!status.isGranted) {
+                    await _settings.setJarvisAlwaysOn(false);
+                    if (mounted) setState(() {});
+                    return;
+                  }
+                }
                 await _settings.setJarvisAlwaysOn(val);
                 if (val) {
                   JarvisService.instance.ensureAlwaysOnRunning();
                 } else {
                   JarvisService.instance.stopAlwaysOn();
                 }
-                setState(() {});
+                if (mounted) setState(() {});
               },
             ),
             const Divider(height: 24),
@@ -1359,15 +1369,18 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
                   side: const BorderSide(color: Color(0xFFBA68C8), width: 1.0),
                 ),
                 onPressed: () async {
-                  await FloatingCopilotService.instance.activateOverlay();
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Floating Co-Pilot overlay active on screen'),
-                        behavior: SnackBarBehavior.floating,
+                  final ok = await FloatingCopilotService.instance.activateOverlay();
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        ok
+                            ? 'Floating Co-Pilot overlay active on screen'
+                            : 'Floating Co-Pilot overlay চালু করা যায়নি। overlay permission/সিস্টেম সেটিংস যাচাই করুন।',
                       ),
-                    );
-                  }
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
                 },
                 child: const Text('Launch'),
               ),
@@ -1465,96 +1478,57 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text(
-                'Autonomous Macro Recording',
+                'স্বয়ংক্রিয় ম্যাক্রো রেকর্ডিং',
                 style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
               ),
               subtitle: const Text(
-                'Record user interaction sequences across other apps via accessibility events and codify them into named executable skills in AGENT.md',
+                'অ্যাক্সেসিবিলিটি সার্ভিস সরানো হয়েছে বলে রেকর্ডিং এখন পাওয়া যাচ্ছে না। আগে সেভ করা ম্যাক্রো রিপ্লে করা যাবে।',
                 style: TextStyle(fontSize: 12),
               ),
-              value: _settings.macroRecorderEnabled,
-              onChanged: (val) async {
-                await _settings.setMacroRecorderEnabled(val);
-                setState(() {});
-              },
+              value: false,
+              onChanged: null,
             ),
             const SizedBox(height: 12),
-            if (recorder.isRecording) ...[
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFF5252).withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: const Color(0xFFFF5252).withValues(alpha: 0.4),
-                  ),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: theme.colorScheme.outline.withValues(alpha: 0.3),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.fiber_manual_record,
-                          size: 14,
-                          color: Color(0xFFFF5252),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'RECORDING: "${recorder.activeMacroGoal}"',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFFFF5252),
-                            letterSpacing: 1.1,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Demonstrate actions across any app. Accessibility events are being mapped into TaskSteps.',
-                      style: TextStyle(fontSize: 11),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFFFF5252),
-                        ),
-                        icon: const Icon(Icons.stop, size: 16),
-                        label: const Text('Stop & Codify into AGENT.md'),
-                        onPressed: () async {
-                          final skill = await recorder.stopRecording();
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('Codified "${skill?.goal}" into AGENT.md!'),
-                                behavior: SnackBarBehavior.floating,
-                              ),
-                            );
-                            setState(() {});
-                          }
-                        },
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 16,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      MacroRecorderService.recordingUnavailableMessage,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 11.5,
+                        height: 1.4,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ] else ...[
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.fiber_manual_record_outlined, size: 16),
-                  label: const Text('Start Recording Macro Demonstration'),
-                  onPressed: () {
-                    _showStartMacroDialog();
-                  },
-                ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.fiber_manual_record_outlined, size: 16),
+                label: const Text('ম্যাক্রো রেকর্ডিং নিষ্ক্রিয় (রুট-শুধু)'),
+                onPressed: null,
               ),
-            ],
+            ),
             const SizedBox(height: 14),
             Row(
               children: [
@@ -1578,7 +1552,7 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Text(
-                  'No macros recorded yet. Tap "Start Recording" or say "Jarvis, record macro <name>" to demonstrate an autonomous skill.',
+                  'কোনো সেভ করা ম্যাক্রো নেই। রেকর্ডিং বর্তমানে নিষ্ক্রিয়; আগে সেভ করা ম্যাক্রো থাকলে এখান থেকে রিপ্লে করা যাবে।',
                   style: theme.textTheme.bodySmall?.copyWith(fontStyle: FontStyle.italic),
                 ),
               )
@@ -1614,15 +1588,36 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
                             icon: const Icon(Icons.play_arrow_outlined, size: 20),
                             tooltip: 'Replay Macro',
                             onPressed: () async {
-                              await recorder.replaySkill(skill);
+                              try {
+                                await recorder.replaySkill(skill);
+                              } catch (e) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('ম্যাক্রো রিপ্লে ব্যর্থ: $e'),
+                                    ),
+                                  );
+                                }
+                              }
                             },
                           ),
                           IconButton(
                             icon: const Icon(Icons.delete_outline, size: 18),
                             tooltip: 'Delete Macro',
                             onPressed: () async {
-                              await recorder.deleteSkill(skill.id);
-                              setState(() {});
+                              try {
+                                await recorder.deleteSkill(skill.id);
+                              } catch (e) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('ম্যাক্রো মুছতে ব্যর্থ: $e'),
+                                    ),
+                                  );
+                                }
+                                return;
+                              }
+                              if (mounted) setState(() {});
                             },
                           ),
                         ],
@@ -1631,53 +1626,6 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
                   ),
           ],
         ),
-      ),
-    );
-  }
-
-  void _showStartMacroDialog() {
-    final controller = TextEditingController(text: 'Open Spotify and play workout');
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Record New Autonomous Macro'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Enter the natural language goal of this macro. Once recording starts, perform the actions in any app on your phone:',
-              style: TextStyle(fontSize: 12.5),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                labelText: 'Macro Goal',
-                border: OutlineInputBorder(),
-                hintText: 'e.g. Order usual coffee in Starbucks',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton.icon(
-            icon: const Icon(Icons.fiber_manual_record, size: 16),
-            label: const Text('Start Recording'),
-            onPressed: () async {
-              final goal = controller.text.trim();
-              Navigator.pop(ctx);
-              if (goal.isNotEmpty) {
-                await MacroRecorderService.instance.startRecording(goal);
-                setState(() {});
-              }
-            },
-          ),
-        ],
       ),
     );
   }
@@ -2227,22 +2175,6 @@ class _JarvisSettingsScreenState extends State<JarvisSettingsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                'Local-First Privacy Mode',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-              ),
-              subtitle: const Text(
-                'Forces 100% on-device AI via Ollama (127.0.0.1:11434) & offline TTS — zero data sent outside your device',
-                style: TextStyle(fontSize: 12),
-              ),
-              value: _settings.localFirstPrivacyMode,
-              onChanged: (val) async {
-                await _settings.setLocalFirstPrivacyMode(val);
-                setState(() {});
-              },
-            ),
             const Divider(height: 20),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,

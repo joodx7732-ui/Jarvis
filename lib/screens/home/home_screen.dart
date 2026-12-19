@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:intl/intl.dart';
 
 import '../../models/task_history_entry.dart';
+import '../../services/app_localization.dart';
 import '../../services/calendar_reminder_service.dart';
+import '../../services/gemini_live_voice_service.dart';
 import '../../services/jarvis_service.dart';
 import '../../services/notes_knowledge_service.dart';
 import '../../services/proactive_agent_service.dart';
@@ -40,14 +43,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   bool _serviceEnabled = false;
   bool _overlayActive = false;
+  bool _overlayBusy = false;
   bool _listening = false;
   AppMode _mode = AppMode.agent;
 
   /// True while either an agent task or a chat reply is in flight.
   bool get _busy => _executor.isBusy || _executor.isChatBusy;
-
-  bool get _isBn => SettingsService.instance.appLanguage == 'bn';
-  String _lang(String bn, String en) => _isBn ? bn : en;
 
   @override
   void initState() {
@@ -71,9 +72,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         JarvisService.instance.speakGreeting();
       });
     }
-    if (SettingsService.instance.jarvisAlwaysOn) {
-      JarvisService.instance.ensureAlwaysOnRunning();
-    }
     _voice.listeningNotifier.addListener(_onVoiceListeningChanged);
     ProactiveAgentService.instance.addListener(_onProactiveUpdate);
     ProactiveAgentService.instance.evaluateProactiveNeeds();
@@ -94,6 +92,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!SettingsService.instance.jarvisAlwaysOn) {
       JarvisService.instance.onExitJarvisMode();
     }
+    // HomeScreen is the root route; disposing it means the app is tearing
+    // down. Make sure the mic/TTS/Live session cannot outlive the UI.
+    unawaited(GeminiLiveVoiceService.instance.handleAppBackgrounded());
+    unawaited(JarvisService.instance.onAppBackgrounded());
     WidgetsBinding.instance.removeObserver(this);
     _executor.removeListener(_onExecutorUpdate);
     _inputController.dispose();
@@ -107,7 +109,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshStates() async {
-    final enabled = await _automation.isServiceEnabled();
+    final enabled = await _automation.isRootReady();
     var overlay = false;
     try {
       overlay = await FlutterOverlayWindow.isActive();
@@ -152,6 +154,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleListening() async {
+    if (GeminiLiveVoiceService.instance.isActive) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              context.t(
+                'আগে Live Voice থামান, তারপর মাইক ব্যবহার করুন।',
+                'Stop Live Voice before using the normal microphone.',
+              ),
+            ),
+          ),
+        );
+      }
+      return;
+    }
     if (_listening) {
       await _voice.stopListening();
       setState(() => _listening = false);
@@ -167,11 +184,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
       },
     );
-    if (!started && mounted) {
+    if (!mounted) return;
+    if (!started) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
+        const SnackBar(
           content: Text(
-            _lang('কথা শনাক্ত করা যাচ্ছে না—মাইক্রোফোনের অনুমতি পরীক্ষা করুন।', 'Speech recognition unavailable — check microphone permission.'),
+            'Speech recognition unavailable — check microphone permission.',
           ),
         ),
       );
@@ -179,7 +197,216 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() => _listening = started);
   }
 
+  Future<void> _toggleLiveVoice() async {
+    final live = GeminiLiveVoiceService.instance;
+    if (live.isStarting) return;
+    if (live.isActive) {
+      await live.stopLiveVoice();
+      if (mounted && _mode == AppMode.jarvis) {
+        // Live temporarily disabled the legacy mic / Always-On path; restore it
+        // once the native session has released the microphone again.
+        JarvisService.instance.onAppForegrounded();
+      }
+      return;
+    }
+    if (_listening) {
+      await _voice.stopListening();
+      if (mounted) setState(() => _listening = false);
+    }
+    // Stop JARVIS / legacy listening state before Live owns the mic.
+    if (_mode == AppMode.jarvis) {
+      await JarvisService.instance.stopListening();
+    }
+    final started = await live.startLiveVoice();
+    if (!started && mounted && _mode == AppMode.jarvis) {
+      // Missing key / permission denied never opened a Live session; put the
+      // legacy JARVIS listening path back instead of leaving it stopped.
+      JarvisService.instance.onAppForegrounded();
+    }
+  }
+
+  Widget _liveVoicePanel(ThemeData theme) {
+    final live = GeminiLiveVoiceService.instance;
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        live.status,
+        live.statusDetail,
+        live.errorMessage,
+        live.userTranscript,
+        live.assistantTranscript,
+      ]),
+      builder: (context, _) {
+        final status = live.status.value;
+        final active = live.isActive;
+        final accent = switch (status) {
+          GeminiLiveStatus.error => AppTheme.danger,
+          GeminiLiveStatus.connecting => Colors.amberAccent,
+          GeminiLiveStatus.listening => const Color(0xFF00E5FF),
+          GeminiLiveStatus.speaking => const Color(0xFF7CFF9B),
+          GeminiLiveStatus.idle => const Color(0xFF6DD5ED),
+        };
+        final title = switch (status) {
+          GeminiLiveStatus.idle =>
+            context.t('লাইভ ভয়েস // প্রস্তুত', 'LIVE VOICE // READY'),
+          GeminiLiveStatus.connecting =>
+            context.t('লাইভ ভয়েস // সংযোগ হচ্ছে', 'LIVE VOICE // CONNECTING'),
+          GeminiLiveStatus.listening =>
+            context.t('লাইভ ভয়েস // শুনছে', 'LIVE VOICE // LISTENING'),
+          GeminiLiveStatus.speaking =>
+            context.t('লাইভ ভয়েস // বলছে', 'LIVE VOICE // SPEAKING'),
+          GeminiLiveStatus.error =>
+            context.t('লাইভ ভয়েস // অফলাইন', 'LIVE VOICE // OFFLINE'),
+        };
+        final detail = switch (status) {
+          GeminiLiveStatus.idle => context.t(
+              'বাংলা ও ইংরেজি রিয়েল-টাইম ভয়েস // Gemini Live',
+              'Real-time Bangla + English voice // Gemini Live',
+            ),
+          GeminiLiveStatus.connecting =>
+            live.statusDetail.value ??
+                context.t(
+                  'Gemini Live-এর সাথে সংযোগ হচ্ছে…',
+                  'Connecting to Gemini Live…',
+                ),
+          GeminiLiveStatus.listening => context.t(
+              'বাংলা বা ইংরেজিতে বলুন…',
+              'Speak in Bangla or English…',
+            ),
+          GeminiLiveStatus.speaking => context.t(
+              'JARVIS উত্তর দিচ্ছে…',
+              'JARVIS is replying…',
+            ),
+          GeminiLiveStatus.error =>
+            live.errorMessage.value ??
+                context.t(
+                  'Gemini Live সংযোগ বিচ্ছিন্ন হয়েছে।',
+                  'Gemini Live is offline.',
+                ),
+        };
+        final userText = live.userTranscript.value.trim();
+        final assistantText = live.assistantTranscript.value.trim();
+        final icon = switch (status) {
+          GeminiLiveStatus.error => Icons.error_outline_rounded,
+          GeminiLiveStatus.connecting => Icons.sync_rounded,
+          GeminiLiveStatus.listening => Icons.hearing_rounded,
+          GeminiLiveStatus.speaking => Icons.graphic_eq_rounded,
+          GeminiLiveStatus.idle => Icons.record_voice_over_outlined,
+        };
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+          child: GlassCard(
+            borderRadius: 18,
+            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+            borderColor: accent.withValues(alpha: 0.35),
+            backgroundColor: accent.withValues(alpha: 0.08),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(icon, color: accent, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.8,
+                              color: accent,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            detail,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 11,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    FilledButton.tonalIcon(
+                      onPressed:
+                          live.isStarting ? null : _toggleLiveVoice,
+                      icon: Icon(
+                        active ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        active
+                            ? context.t('থামান', 'Stop')
+                            : context.t('লাইভ', 'Live'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+                if (userText.isNotEmpty || assistantText.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  if (userText.isNotEmpty)
+                    _liveTranscriptLine(
+                      theme,
+                      label: context.t('আপনি', 'You'),
+                      text: userText,
+                      color: const Color(0xFF00E5FF),
+                    ),
+                  if (assistantText.isNotEmpty)
+                    _liveTranscriptLine(
+                      theme,
+                      label: context.t('JARVIS', 'JARVIS'),
+                      text: assistantText,
+                      color: const Color(0xFF7CFF9B),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _liveTranscriptLine(
+    ThemeData theme, {
+    required String label,
+    required String text,
+    required Color color,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: RichText(
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        text: TextSpan(
+          style: theme.textTheme.bodySmall?.copyWith(
+            fontSize: 12,
+            height: 1.35,
+            color: theme.colorScheme.onSurface,
+          ),
+          children: [
+            TextSpan(
+              text: '$label: ',
+              style: TextStyle(fontWeight: FontWeight.w800, color: color),
+            ),
+            TextSpan(text: text),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _toggleOverlay() async {
+    if (_overlayBusy) return;
+    _overlayBusy = true;
     try {
       if (await FlutterOverlayWindow.isActive()) {
         await FlutterOverlayWindow.closeOverlay();
@@ -189,6 +416,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final ok = await FlutterOverlayWindow.requestPermission() ?? false;
           if (!ok) return;
         }
+        // Re-check after the permission dialog: the overlay may already exist.
+        if (await FlutterOverlayWindow.isActive()) return;
         await FlutterOverlayWindow.showOverlay(
           height: 120,
           width: 120,
@@ -206,7 +435,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           context,
         ).showSnackBar(SnackBar(content: Text('Overlay error: $e')));
       }
+    } finally {
+      _overlayBusy = false;
     }
+    if (!mounted) return;
     await _refreshStates();
   }
 
@@ -247,8 +479,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         actions: [
           IconButton(
             tooltip: _overlayActive
-                ? _lang('ভাসমান বুদবুদ লুকাও', 'Hide floating bubble')
-                : _lang('ভাসমান বুদবুদ দেখাও', 'Show floating bubble'),
+                ? 'ভাসমান বাবল লুকান'
+                : 'ভাসমান বাবল দেখান',
             onPressed: _toggleOverlay,
             icon: Icon(
               _overlayActive ? Icons.bubble_chart : Icons.bubble_chart_outlined,
@@ -256,7 +488,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
           IconButton(
-            tooltip: _lang('সেটিংস', 'Settings'),
+            tooltip: 'সেটিংস',
             icon: Icon(Icons.settings_outlined,
                 color: isJarvis ? const Color(0xFF00E5FF) : null),
             onPressed: () => Navigator.of(
@@ -274,6 +506,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (_mode != AppMode.jarvis &&
               ProactiveAgentService.instance.currentSuggestion != null)
             _agentProactiveBanner(theme),
+          _liveVoicePanel(theme),
           Expanded(
             child: _mode == AppMode.jarvis
                 ? const JarvisHudWidget()
@@ -319,7 +552,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    _lang('চ্যাট ও কাজের ইতিহাস', 'Chat sessions & task history'),
+                    'চ্যাট সেশন ও টাস্ক ইতিহাস',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -344,20 +577,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                subtitle: Text(
-                  _lang('কাজ চলছে', 'Live session in progress'),
+                subtitle: const Text(
+                  'সেশন চলছে',
                   style: TextStyle(fontSize: 11),
                 ),
                 onTap: () => Navigator.of(context).pop(),
               ),
             ListTile(
               leading: const Icon(Icons.add_comment_outlined),
-              title: Text(
-                _lang('নতুন চ্যাট', 'New chat'),
+              title: const Text(
+                'নতুন চ্যাট',
                 style: TextStyle(fontWeight: FontWeight.w600),
               ),
-              subtitle: Text(
-                _lang('বর্তমান কথোপকথন মুছুন', 'Clear the live transcript'),
+              subtitle: const Text(
+                'বর্তমান ট্রান্সক্রিপ্ট মুছুন',
                 style: TextStyle(fontSize: 11),
               ),
               enabled: !_executor.isBusy,
@@ -370,7 +603,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
               child: Text(
-                _lang('কাজের সরঞ্জাম', 'PRODUCTIVITY SUITE'),
+                'উৎপাদনশীলতার টুল',
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
@@ -381,9 +614,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             ListTile(
               leading: const Icon(Icons.checklist_outlined),
-              title: Text(_lang('কাজ ও করণীয়', 'Tasks & To-Do'), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              title: const Text('কাজ ও টু-ডু', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               subtitle: Text(
-                '${TodoService.instance.pendingItems.length} pending items',
+                '${TodoService.instance.pendingItems.length} টি বাকি',
                 style: const TextStyle(fontSize: 11),
               ),
               onTap: () {
@@ -393,9 +626,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             ListTile(
               leading: const Icon(Icons.calendar_month_outlined),
-              title: Text(_lang('ক্যালেন্ডার ও সময়সূচি', 'Calendar & Schedule'), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              title: const Text('ক্যালেন্ডার ও সময়সূচি', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               subtitle: Text(
-                '${CalendarReminderService.instance.items.length} scheduled events',
+                '${CalendarReminderService.instance.items.length} টি ইভেন্ট',
                 style: const TextStyle(fontSize: 11),
               ),
               onTap: () {
@@ -405,9 +638,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             ListTile(
               leading: const Icon(Icons.menu_book_outlined),
-              title: Text(_lang('নোট ও জ্ঞানভান্ডার', 'Notes & Knowledge Base'), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              title: const Text('নোট ও জ্ঞানভাণ্ডার', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               subtitle: Text(
-                '${NotesKnowledgeService.instance.notes.length} notes stored',
+                '${NotesKnowledgeService.instance.notes.length} টি নোট',
                 style: const TextStyle(fontSize: 11),
               ),
               onTap: () {
@@ -417,9 +650,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             ListTile(
               leading: const Icon(Icons.alt_route_rounded, color: Color(0xFF00E5FF)),
-              title: const Text('Multi-Task Decoupler', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              title: const Text('মাল্টি-টাস্ক ডিকাপলার', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               subtitle: const Text(
-                'Chaotic Brain Dump parallel engine',
+                'এলোমেলো বহু-কাজ সমান্তরালে',
                 style: TextStyle(fontSize: 11),
               ),
               onTap: () {
@@ -435,7 +668,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
               child: Text(
-                'RECENT SESSIONS',
+                'সাম্প্রতিক সেশন',
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
@@ -448,7 +681,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
                 child: Text(
-                  'No saved sessions yet.\nRun a task and it will appear here.',
+                  'এখনো কোনো সংরক্ষিত সেশন নেই।\nএকটি কাজ চালালে এখানে দেখাবে।',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                     height: 1.5,
@@ -511,7 +744,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         backgroundColor: AppTheme.danger.withValues(alpha: 0.14),
         borderColor: AppTheme.danger.withValues(alpha: 0.35),
-        onTap: _automation.openAccessibilitySettings,
+        onTap: () async {
+          await _automation.requestRootAccess();
+          await _refreshStates();
+        },
         child: const Row(
           children: [
             Icon(
@@ -525,7 +761,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Accessibility service is off',
+                    'রুট অ্যাক্সেস নেই',
                     style: TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 13,
@@ -534,7 +770,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   SizedBox(height: 1),
                   Text(
-                    'Tap to open phone settings and enable it',
+                    'ট্যাপ করে রুট অনুমতি দিন',
                     style: TextStyle(fontSize: 11.5),
                   ),
                 ],
@@ -662,8 +898,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(height: 18),
                 Text(
                   isAgent
-                      ? 'Autonomous Phone Agent'
-                      : 'Private AI Assistant',
+                      ? 'স্বায়ত্তশাসিত ফোন এজেন্ট'
+                      : 'ব্যক্তিগত AI সহায়ক',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w800,
                     letterSpacing: 0.3,
@@ -672,11 +908,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 const SizedBox(height: 10),
                 Text(
                   isAgent
-                      ? '“Open WhatsApp and message Mom”\n'
-                            '“Play Closer on YouTube”\n'
-                            '“Open Settings and show storage info”'
-                      : 'Ask anything — questions, ideas, coding, or writing.\n'
-                            'Switch to Agent or JARVIS mode for autonomous device control.',
+                      ? '“হোয়াটসঅ্যাপ খুলে মাকে মেসেজ করো”\n'
+                            '“ইউটিউবে গান চালাও”\n'
+                            '“সেটিংস খুলে স্টোরেজ দেখাও”'
+                      : 'যেকোনো কিছু জিজ্ঞাসা করুন — প্রশ্ন, আইডিয়া, কোড বা লেখা।\n'
+                            'ডিভাইস নিজে চালাতে এজেন্ট বা JARVIS মোডে যান।',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
@@ -690,10 +926,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   runSpacing: 8,
                   alignment: WrapAlignment.center,
                   children: [
-                    _suggestionChip('“What’s flying above me?”', () => _submit("What's flying above me?"), theme),
-                    _suggestionChip('“Activate air gestures”', () => _submit("Activate air gestures"), theme),
-                    _suggestionChip('“Who is on my Wi-Fi?”', () => _submit("Scan devices on my wifi"), theme),
-                    _suggestionChip('“Play Closer on YouTube”', () => _submit("Play Closer on YouTube"), theme),
+                    _suggestionChip('“আমার উপরে কী উড়ছে?”', () => _submit('আমার উপরে কী উড়ছে?'), theme),
+                    _suggestionChip('“এয়ার জেসচার চালু করো”', () => _submit('এয়ার জেসচার চালু করো'), theme),
+                    _suggestionChip('“আমার Wi-Fi-তে কারা আছে?”', () => _submit('আমার ওয়াইফাইতে ডিভাইস স্ক্যান করো'), theme),
+                    _suggestionChip('“ইউটিউবে গান চালাও”', () => _submit('ইউটিউবে গান চালাও'), theme),
                   ],
                 ),
               ],
@@ -782,8 +1018,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         style: const TextStyle(fontSize: 14),
                         decoration: InputDecoration(
                           hintText: _busy
-                              ? (isAgent ? 'Agent is executing…' : 'Thinking…')
-                              : (isAgent ? 'Describe a phone task…' : 'Ask anything…'),
+                              ? (isAgent ? 'এজেন্ট কাজ করছে…' : 'ভাবছে…')
+                              : (isAgent ? 'ফোনের কাজ লিখুন…' : 'কিছু জিজ্ঞাসা করুন…'),
                           hintStyle: TextStyle(
                             fontSize: 13.5,
                             color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
@@ -802,7 +1038,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                     const SizedBox(width: 4),
                     IconButton(
-                      tooltip: 'Voice input',
+                      tooltip: 'ভয়েস ইনপুট',
                       onPressed: _busy ? null : _toggleListening,
                       icon: Icon(
                         _listening ? Icons.mic : Icons.mic_none_rounded,
@@ -828,7 +1064,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ],
                       ),
                       child: IconButton(
-                        tooltip: isAgent ? 'Run task' : 'Send',
+                        tooltip: isAgent ? 'কাজ চালাও' : 'পাঠাও',
                         onPressed: _busy ? null : () => _submit(_inputController.text),
                         icon: const Icon(Icons.arrow_upward_rounded, color: Colors.white, size: 20),
                         padding: const EdgeInsets.all(8),
@@ -909,7 +1145,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 proactive.dismissSuggestion();
                 _submit(goal);
               },
-              child: const Text('Execute', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+              child: const Text('চালাও', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
             ),
             const SizedBox(width: 4),
             IconButton(
@@ -1254,9 +1490,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       children: [
                         const Icon(Icons.menu_book_outlined),
                         const SizedBox(width: 8),
-                        Expanded(
+                        const Expanded(
                           child: Text(
-                            _lang('নোট ও জ্ঞানভান্ডার', 'Notes & Knowledge Base'),
+                            'Notes & Knowledge Base',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,

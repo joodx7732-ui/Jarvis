@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:http/http.dart' as http;
+import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app.dart';
 import '../models/task_history_entry.dart';
+import 'app_localization.dart';
 import '../widgets/airspace_radar_dialog.dart';
 import '../widgets/brain_dump_dialog.dart';
 import '../widgets/network_audit_dialog.dart';
@@ -96,7 +98,7 @@ class JarvisService extends ChangeNotifier {
   String _lastJarvisSpeech = 'At your service, sir. Say "Hey Jarvis" anytime.';
   String get lastJarvisSpeech => _lastJarvisSpeech;
 
-  String _statusMessage = 'STANDBY // SAY "HEY JARVIS"';
+  String _statusMessage = AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"');
   String get statusMessage => _statusMessage;
 
   String? _currentTaskGoal;
@@ -109,10 +111,23 @@ class JarvisService extends ChangeNotifier {
   double get soundLevel => _soundLevel;
 
   bool _initialized = false;
+  AppLanguage? _lastLanguage;
   bool _isInJarvisMode = false;
   bool get isInJarvisMode => _isInJarvisMode;
   bool _isAwake = false;
   bool get isAwake => _isAwake;
+
+  /// True only while the Flutter UI is foregrounded. Every automatic
+  /// recognition restart is gated on this flag so Always-On never keeps the
+  /// microphone alive after the user leaves the app.
+  bool _appActive = false;
+  bool get isAppActive => _appActive;
+
+  /// Invalidates in-flight start/stop operations. Incremented whenever the app
+  /// is backgrounded or listening is explicitly stopped, so a slow
+  /// `startListening()` that resolves afterwards cannot re-arm the microphone.
+  int _listenEpoch = 0;
+  bool _startInFlight = false;
 
   VoidCallback? onWakeWordTriggered;
 
@@ -147,9 +162,34 @@ class JarvisService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _onSettingsChanged() {
+    final language = SettingsService.instance.language;
+    if (language == _lastLanguage) return;
+    _lastLanguage = language;
+    unawaited(_onLanguageChanged());
+  }
+
+  /// Re-arms the microphone and speech engines with the newly selected locale.
+  Future<void> _onLanguageChanged() async {
+    if (_phase == JarvisPhase.thinking ||
+        _phase == JarvisPhase.executing ||
+        _phase == JarvisPhase.speaking) {
+      return;
+    }
+    await stopListening();
+    if (_appActive && _shouldListenContinuously) {
+      await startListening();
+    } else {
+      _statusMessage = AppText.t('প্রস্তুত // বলুন', AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK'));
+      notifyListeners();
+    }
+  }
+
   void _initListeners() {
     if (_initialized) return;
     _initialized = true;
+    _lastLanguage = SettingsService.instance.language;
+    SettingsService.instance.addListener(_onSettingsChanged);
 
     // Ensure workflows and intelligence modules are initialized
     WorkflowService.instance.init();
@@ -172,6 +212,7 @@ class JarvisService extends ChangeNotifier {
         if (_isAwake && _lastUserSpeech.isNotEmpty) {
           _speechSilenceTimer?.cancel();
           _speechSilenceTimer = Timer(const Duration(milliseconds: 350), () {
+            if (!_appActive) return;
             final trimmed = _lastUserSpeech.trim();
             if (trimmed.isNotEmpty) {
               unawaited(_handleSpeechResult(trimmed));
@@ -194,7 +235,7 @@ class JarvisService extends ChangeNotifier {
           notifyListeners();
         }
         // Continuous listening trigger: when speech output finishes, resume passive wake-word listening
-        if (_shouldListenContinuously) {
+        if (_appActive && _shouldListenContinuously) {
           if (_isAwake) {
             _keepAwake();
           }
@@ -221,7 +262,7 @@ class JarvisService extends ChangeNotifier {
           _phase =
               _voice.isSpeaking.value ? JarvisPhase.speaking : JarvisPhase.idle;
           notifyListeners();
-          if (_shouldListenContinuously) {
+          if (_appActive && _shouldListenContinuously) {
             startListening();
           }
         }
@@ -230,9 +271,8 @@ class JarvisService extends ChangeNotifier {
       }
     });
 
-    if (isAlwaysOn) {
-      ensureAlwaysOnRunning();
-    }
+    // Always-On is started by the app lifecycle observer once the UI is
+    // actually foregrounded; never during construction.
   }
 
   void _wakeUp() {
@@ -243,11 +283,12 @@ class JarvisService extends ChangeNotifier {
   void _keepAwake() {
     _awakeTimer?.cancel();
     _awakeTimer = Timer(const Duration(seconds: 15), () {
+      if (!_appActive) return;
       if (_phase != JarvisPhase.executing) {
         _isAwake = false;
         _statusMessage = _shouldListenContinuously
-            ? 'STANDBY // SAY "HEY JARVIS"'
-            : 'READY // TAP TO TALK';
+            ? AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"')
+            : AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK');
         notifyListeners();
       }
     });
@@ -263,8 +304,8 @@ class JarvisService extends ChangeNotifier {
     _awakeTimer?.cancel();
     _lastUserSpeech = '';
     _statusMessage = _shouldListenContinuously
-        ? 'STANDBY // SAY "HEY JARVIS"'
-        : 'READY // TAP TO TALK';
+        ? AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"')
+        : AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK');
     _phase = JarvisPhase.idle;
     notifyListeners();
   }
@@ -273,6 +314,7 @@ class JarvisService extends ChangeNotifier {
   /// Allows the user to ask follow-up questions or give consecutive commands
   /// without repeating the wake word.
   Future<void> _startFollowUpListening() async {
+    if (!_appActive) return;
     _followUpSilenceTimer?.cancel();
     _speechSilenceTimer?.cancel();
 
@@ -286,6 +328,7 @@ class JarvisService extends ChangeNotifier {
 
     // 7.5 second conversational window before standing down
     _followUpSilenceTimer = Timer(const Duration(milliseconds: 7500), () {
+      if (!_appActive) return;
       _onFollowUpTimeout();
     });
   }
@@ -300,15 +343,98 @@ class JarvisService extends ChangeNotifier {
   }
 
   /// Ensures the Google Assistant style continuous listener is running.
+  /// Never starts the microphone while the app is backgrounded.
   void ensureAlwaysOnRunning() {
+    if (!_appActive) return;
     if (!SettingsService.instance.jarvisAlwaysOn) return;
-    startListening();
+    if (_voice.isSpeaking.value) return;
+    if (_voice.isListening || _startInFlight) return;
+    unawaited(_ensureAlwaysOnWithPermission());
   }
 
-  /// Stops Always-On supervision.
-  void stopAlwaysOn() {
+  /// Auto-start path checks permission read-only. It must never trigger the
+  /// Android permission dialog on startup; only an explicit user action
+  /// (microphone tap / onboarding permission tile) may request access.
+  Future<void> _ensureAlwaysOnWithPermission() async {
+    if (!await Permission.microphone.isGranted) return;
+    if (!_appActive || !SettingsService.instance.jarvisAlwaysOn) return;
+    if (_voice.isSpeaking.value || _voice.isListening || _startInFlight) return;
+    await startListening();
+  }
+
+  /// Lifecycle entry point used by the root app widget.
+  void onAppLifecycleChanged(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        onAppForegrounded();
+        break;
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+        unawaited(onAppBackgrounded());
+        break;
+      case AppLifecycleState.detached:
+        unawaited(onAppBackgrounded(force: true));
+        break;
+    }
+  }
+
+  /// Keeps Always-On listening alive in the background through the native
+  /// microphone foreground service. Without that service (or when disabled),
+  /// every microphone/TTS path is stopped.
+  Future<void> onAppBackgrounded({bool force = false}) async {
+    if (!force && isAlwaysOn) {
+      final active = _voice.backgroundListeningActive ||
+          await _voice.setBackgroundListeningEnabled(true);
+      if (active) {
+        // The native engine and Dart callbacks stay armed while backgrounded.
+        return;
+      }
+    }
+    if (!_appActive && !_voice.isListening && !_startInFlight) return;
+    _appActive = false;
+    _listenEpoch++;
     _standDown();
-    stopListening();
+    _phase = JarvisPhase.idle;
+    _statusMessage = AppText.t(
+      'স্ট্যান্ডবাই // অ্যাপ ব্যাকগ্রাউন্ডে',
+      'STANDBY // APP IN BACKGROUND',
+    );
+    notifyListeners();
+    await _voice.setBackgroundListeningEnabled(false);
+    await _voice.stopListening();
+    await _voice.stopSpeaking();
+  }
+
+  /// Re-arms Always-On only if the user enabled it and the UI is active.
+  void onAppForegrounded() {
+    _appActive = true;
+    unawaited(_voice.setBackgroundListeningEnabled(isAlwaysOn));
+    if (isAlwaysOn) {
+      ensureAlwaysOnRunning();
+    } else {
+      _statusMessage = _shouldListenContinuously
+          ? AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"'))
+          : AppText.t('প্রস্তুত // ট্যাপ করে বলুন', AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK'));
+      notifyListeners();
+    }
+  }
+
+  /// Stops Always-On supervision and its background microphone service.
+  Future<void> stopAlwaysOn() async {
+    _standDown();
+    await _voice.setBackgroundListeningEnabled(false);
+    await stopListening();
+  }
+
+  /// Immediately tears down voice when root access is revoked.
+  Future<void> onRootLost() async {
+    _appActive = false;
+    _listenEpoch++;
+    _standDown();
+    await _voice.setBackgroundListeningEnabled(false);
+    await _voice.stopListening();
+    await _voice.stopSpeaking();
   }
 
   /// Extracts the wake word command from speech with robust normalization.
@@ -333,6 +459,46 @@ class JarvisService extends ChangeNotifier {
         .trim();
 
     if (normalized.isEmpty) return null;
+
+    // Bangla wake phrases use Unicode letters, where ECMAScript \b does not
+    // apply, so they get a dedicated pass before the Latin pattern.
+    final banglaWake = RegExp(
+      r'(?:হেই|হ্যালো|হালো|ওকে|ওক|আরে|শোন|জাগো)?\s*'
+      r'(জার্ভিস|জারভিস|জারবিস|জার্ভাস|জার্ভিস)',
+    );
+    final banglaMatch = banglaWake.firstMatch(normalized);
+    if (banglaMatch != null) {
+      final after = normalized
+          .substring(banglaMatch.end)
+          .replaceAll(RegExp(r'^[,\s!?\-:;]+'), '')
+          .trim();
+      final before = normalized
+          .substring(0, banglaMatch.start)
+          .replaceAll(RegExp(r'[,\s!?\-:;]+$'), '')
+          .trim();
+      if (after.isNotEmpty) {
+        final cleanAfter = after.replaceFirst(
+          RegExp(r'^(?:দয়া\s*করে|প্লিজ|প্লীজ)\s*'),
+          '',
+        ).trim();
+        return cleanAfter.isNotEmpty ? cleanAfter : '';
+      }
+      if (before.isNotEmpty) {
+        final lowerBefore = before.trim();
+        if (lowerBefore == 'হেই' ||
+            lowerBefore == 'হ্যালো' ||
+            lowerBefore == 'হালো' ||
+            lowerBefore == 'ওকে' ||
+            lowerBefore == 'ওক' ||
+            lowerBefore == 'আরে' ||
+            lowerBefore == 'শোন' ||
+            lowerBefore == 'জাগো') {
+          return '';
+        }
+        return before;
+      }
+      return '';
+    }
 
     // 2. Comprehensive Wake Phrase Pattern
     // Matches:
@@ -408,10 +574,10 @@ class JarvisService extends ChangeNotifier {
   void onEnterJarvisMode() {
     _isInJarvisMode = true;
     _standDown();
-    startListening();
+    if (_appActive) startListening();
     // Arm mid-air proximity sensor for zero-touch gestures while in JARVIS mode
     unawaited(AirGestureService.instance.start());
-    _statusMessage = 'STANDBY // SAY "HEY JARVIS"';
+    _statusMessage = AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"');
     notifyListeners();
   }
 
@@ -436,19 +602,28 @@ class JarvisService extends ChangeNotifier {
     notifyListeners();
 
     if (next) {
+      await _voice.setBackgroundListeningEnabled(true);
       _wakeUp();
       ensureAlwaysOnRunning();
-      const msg =
-          'Always-On continuous listening active, sir. Say "Hey Jarvis" anytime.';
+      final msg = AppText.t(
+        'সর্বদা-শ্রবণ চালু আছে, স্যার। যেকোনো সময় “হেই জার্ভিস” বলুন।',
+        'Always-On continuous listening active, sir. Say "Hey Jarvis" anytime.',
+      );
       _lastJarvisSpeech = msg;
-      _statusMessage = 'STANDBY // SAY "HEY JARVIS"';
+      _statusMessage = AppText.t(
+        'স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন',
+        AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"'),
+      );
       notifyListeners();
       await _voice.speak(msg);
     } else {
-      stopAlwaysOn();
-      const msg = 'Always-On listening standby, sir.';
+      await stopAlwaysOn();
+      final msg = AppText.t(
+        'সর্বদা-শ্রবণ বন্ধ, স্যার।',
+        'Always-On listening standby, sir.',
+      );
       _lastJarvisSpeech = msg;
-      _statusMessage = 'READY // TAP TO TALK';
+      _statusMessage = AppText.t('প্রস্তুত // ট্যাপ করে বলুন', AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK'));
       notifyListeners();
       await _voice.speak(msg);
     }
@@ -503,6 +678,7 @@ class JarvisService extends ChangeNotifier {
       // 8-second confirmation window before gracefully standing down
       _proactiveConfirmationTimer?.cancel();
       _proactiveConfirmationTimer = Timer(const Duration(seconds: 8), () {
+        if (!_appActive) return;
         if (_pendingProactiveSuggestion != null) {
           debugPrint('[JarvisService] Proactive confirmation timed out with no response');
           _pendingProactiveSuggestion = null;
@@ -515,7 +691,7 @@ class JarvisService extends ChangeNotifier {
         _standDown();
       } else {
         _phase = JarvisPhase.idle;
-        _statusMessage = 'READY // TAP TO TALK';
+        _statusMessage = AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK');
         notifyListeners();
       }
     }
@@ -570,7 +746,24 @@ class JarvisService extends ChangeNotifier {
 
   /// Begins recording voice input.
   Future<bool> startListening({bool manual = false}) async {
+    if (!_appActive) {
+      debugPrint('[JarvisService] startListening ignored: app is not active');
+      return false;
+    }
+    if (_voice.isLiveVoiceActive) {
+      debugPrint('[JarvisService] startListening ignored: Gemini Live is active');
+      return false;
+    }
+    if (_startInFlight) return false;
+
+    _startInFlight = true;
+    final epoch = _listenEpoch;
+
     await _voice.stopSpeaking();
+    if (epoch != _listenEpoch || !_appActive) {
+      _startInFlight = false;
+      return false;
+    }
 
     if (manual) {
       _wakeUp();
@@ -581,10 +774,10 @@ class JarvisService extends ChangeNotifier {
     // In passive standby background waiting for wake-word, stay in idle so UI is calm and does NOT flicker!
     if (_isAwake || !_shouldListenContinuously) {
       _phase = JarvisPhase.listening;
-      _statusMessage = 'LISTENING // AUDIO RECEPTORS ACTIVE';
+      _statusMessage = AppText.t('শোনা হচ্ছে // অডিও রিসেপ্টর সক্রিয়', 'LISTENING // AUDIO RECEPTORS ACTIVE');
     } else {
       _phase = JarvisPhase.idle;
-      _statusMessage = 'STANDBY // SAY "HEY JARVIS"';
+      _statusMessage = AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"');
     }
     notifyListeners();
 
@@ -592,6 +785,7 @@ class JarvisService extends ChangeNotifier {
       continuous: _shouldListenContinuously,
       manual: manual,
       onResult: (words, isFinal, candidates) {
+        if (!_appActive || epoch != _listenEpoch) return;
         _lastUserSpeech = words;
         debugPrint('[JarvisService] Heard: "$words" (candidates: $candidates, isFinal: $isFinal, isAwake: $_isAwake)');
 
@@ -615,7 +809,7 @@ class JarvisService extends ChangeNotifier {
             // Set visual listening state immediately, but NEVER cut off the user!
             // Let the user finish speaking their full command until silence / isFinal.
             _phase = JarvisPhase.listening;
-            _statusMessage = 'LISTENING // AUDIO RECEPTORS ACTIVE';
+            _statusMessage = AppText.t('শোনা হচ্ছে // অডিও রিসেপ্টর সক্রিয়', 'LISTENING // AUDIO RECEPTORS ACTIVE');
             notifyListeners();
           }
         } else if (_isAwake) {
@@ -630,6 +824,7 @@ class JarvisService extends ChangeNotifier {
         if (_isAwake || hasWake) {
           _speechSilenceTimer?.cancel();
           _speechSilenceTimer = Timer(const Duration(milliseconds: 950), () {
+            if (!_appActive || epoch != _listenEpoch) return;
             final trimmed = _lastUserSpeech.trim();
             if (trimmed.isNotEmpty) {
               debugPrint('[JarvisService] Silence debounce timer fired for: "$trimmed"');
@@ -647,25 +842,33 @@ class JarvisService extends ChangeNotifier {
             _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
             _statusMessage = _shouldListenContinuously
                 ? (_isAwake
-                    ? 'LISTENING // AUDIO RECEPTORS ACTIVE'
-                    : 'STANDBY // SAY "HEY JARVIS"')
-                : 'READY // TAP TO TALK';
+                    ? AppText.t('শোনা হচ্ছে // অডিও রিসেপ্টর সক্রিয়', 'LISTENING // AUDIO RECEPTORS ACTIVE')
+                    : AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"'))
+                : AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK');
             notifyListeners();
           }
         }
       },
     );
 
+    if (epoch != _listenEpoch || !_appActive) {
+      if (started) await _voice.stopListening();
+      _startInFlight = false;
+      return false;
+    }
+
     if (!started) {
       _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
-      _statusMessage = 'MICROPHONE UNAVAILABLE';
+      _statusMessage = AppText.t('মাইক্রোফোন পাওয়া যায়নি', 'MICROPHONE UNAVAILABLE');
       notifyListeners();
     }
+    _startInFlight = false;
     return started;
   }
 
   /// Handles incoming speech results, applying wake-word filtering in continuous mode.
   Future<void> _handleSpeechResult(String speech, [List<String>? candidates]) async {
+    if (!_appActive) return;
     _speechSilenceTimer?.cancel();
 
     // Guard against duplicate execution while already busy
@@ -752,7 +955,7 @@ class JarvisService extends ChangeNotifier {
         // User said ONLY "Hey Jarvis" or "Jarvis" -> Stay in LISTENING state waiting for command
         _wakeUp();
         _phase = JarvisPhase.listening;
-        _statusMessage = 'LISTENING // AUDIO RECEPTORS ACTIVE';
+        _statusMessage = AppText.t('শোনা হচ্ছে // অডিও রিসেপ্টর সক্রিয়', 'LISTENING // AUDIO RECEPTORS ACTIVE');
         notifyListeners();
         return;
       } else {
@@ -778,6 +981,7 @@ class JarvisService extends ChangeNotifier {
 
   /// Stops voice input.
   Future<void> stopListening() async {
+    _listenEpoch++;
     _followUpSilenceTimer?.cancel();
     _isInFollowUp = false;
     _speechSilenceTimer?.cancel();
@@ -785,8 +989,8 @@ class JarvisService extends ChangeNotifier {
     if (_phase == JarvisPhase.listening) {
       _phase = _executor.isBusy ? JarvisPhase.executing : JarvisPhase.idle;
       _statusMessage = _shouldListenContinuously
-          ? 'STANDBY // SAY "HEY JARVIS"'
-          : 'READY // TAP TO TALK';
+          ? AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"')
+          : AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK');
       notifyListeners();
     }
   }
@@ -797,7 +1001,7 @@ class JarvisService extends ChangeNotifier {
     if (_executor.isBusy) {
       _executor.cancel();
       _phase = JarvisPhase.speaking;
-      _statusMessage = 'PROTOCOL ABORTED // STANDING DOWN';
+      _statusMessage = AppText.t('প্রোটোকল বাতিল // স্ট্যান্ডবাই', 'PROTOCOL ABORTED // STANDING DOWN');
       const speech = 'Aborting task immediately, sir.';
       _lastJarvisSpeech = speech;
       notifyListeners();
@@ -806,8 +1010,8 @@ class JarvisService extends ChangeNotifier {
       await _voice.stopSpeaking();
       _phase = JarvisPhase.idle;
       _statusMessage = _shouldListenContinuously
-          ? 'STANDBY // SAY "HEY JARVIS"'
-          : 'READY // TAP TO TALK';
+          ? AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"')
+          : AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK');
       notifyListeners();
     }
   }
@@ -821,7 +1025,7 @@ class JarvisService extends ChangeNotifier {
 
     _lastUserSpeech = trimmed;
     _phase = JarvisPhase.thinking;
-    _statusMessage = 'COMPUTING // ANALYZING COMMAND';
+    _statusMessage = AppText.t('গণনা হচ্ছে // কমান্ড বিশ্লেষণ', 'COMPUTING // ANALYZING COMMAND');
     notifyListeners();
 
     final lower = trimmed.toLowerCase();
@@ -856,8 +1060,8 @@ class JarvisService extends ChangeNotifier {
       _lastJarvisSpeech = reply;
       _phase = JarvisPhase.speaking;
       _statusMessage = _shouldListenContinuously
-          ? 'STANDBY // SAY "HEY JARVIS"'
-          : 'READY // TAP TO TALK';
+          ? AppText.t('স্ট্যান্ডবাই // “হেই জার্ভিস” বলুন', 'STANDBY // SAY "HEY JARVIS"')
+          : AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK');
       notifyListeners();
       await _voice.speak(reply);
       return;
@@ -893,13 +1097,23 @@ class JarvisService extends ChangeNotifier {
         lower == 'hands free' ||
         lower == 'continuous listening' ||
         lower == 'turn on always on' ||
-        lower == 'enable always on') {
+        lower == 'enable always on' ||
+        lower.contains('সর্বদা শ্রবণ') ||
+        lower.contains('হ্যান্ডস ফ্রি') ||
+        lower.contains('কানেক্টেড লিসেনিং')) {
       await SettingsService.instance.setJarvisAlwaysOn(true);
+      await _voice.setBackgroundListeningEnabled(true);
       ensureAlwaysOnRunning();
-      const reply = 'Always-on continuous listening engaged, sir.';
+      final reply = AppText.t(
+        'সর্বদা-শ্রবণ চালু হয়েছে, স্যার।',
+        'Always-on continuous listening engaged, sir.',
+      );
       _lastJarvisSpeech = reply;
       _phase = JarvisPhase.speaking;
-      _statusMessage = 'ALWAYS-ON RECEPTORS ACTIVE';
+      _statusMessage = AppText.t(
+        'সর্বদা-শ্রবণ সক্রিয়',
+        'ALWAYS-ON RECEPTORS ACTIVE',
+      );
       notifyListeners();
       await _voice.speak(reply);
       return;
@@ -908,13 +1122,18 @@ class JarvisService extends ChangeNotifier {
     if (lower == 'turn off always on' ||
         lower == 'disable always on' ||
         lower == 'deactivate always on' ||
-        lower == 'stop always on') {
+        lower == 'stop always on' ||
+        lower.contains('সর্বদা শ্রবণ বন্ধ') ||
+        lower.contains('শ্রবণ বন্ধ')) {
       await SettingsService.instance.setJarvisAlwaysOn(false);
-      stopAlwaysOn();
-      const reply = 'Always-on continuous listening deactivated, sir.';
+      await stopAlwaysOn();
+      final reply = AppText.t(
+        'সর্বদা-শ্রবণ বন্ধ হয়েছে, স্যার।',
+        'Always-on continuous listening deactivated, sir.',
+      );
       _lastJarvisSpeech = reply;
       _phase = JarvisPhase.speaking;
-      _statusMessage = 'READY // TAP TO TALK';
+      _statusMessage = AppText.t('প্রস্তুত // ট্যাপ করে বলুন', AppText.t('প্রস্তুত // ট্যাপ করে বলুন', 'READY // TAP TO TALK'));
       notifyListeners();
       await _voice.speak(reply);
       return;
@@ -972,16 +1191,23 @@ class JarvisService extends ChangeNotifier {
         notifyListeners();
         final skill = await MacroRecorderService.instance.stopRecording();
         final reply = skill != null
-            ? 'Macro "${skill.goal}" successfully recorded and codified into AGENT.md, sir.'
-            : 'Macro recording concluded, sir.';
+            ? 'ম্যাক্রো "${skill.goal}" সংরক্ষিত ও AGENT.md-এ যুক্ত হয়েছে, স্যার।'
+            : 'ম্যাক্রো সংরক্ষণ করা যায়নি, স্যার।';
         _lastJarvisSpeech = reply;
         _phase = JarvisPhase.speaking;
         _statusMessage = 'MACRO CODIFIED';
         notifyListeners();
         await _voice.speak(reply);
         await _startFollowUpListening();
-        return;
+      } else {
+        final reply = MacroRecorderService.localizedRecordingUnavailableMessage;
+        _lastJarvisSpeech = reply;
+        _phase = JarvisPhase.speaking;
+        _statusMessage = 'MACRO RECORDING UNAVAILABLE';
+        notifyListeners();
+        await _voice.speak(reply);
       }
+      return;
     }
 
     if (lower.startsWith('record macro ') ||
@@ -990,11 +1216,16 @@ class JarvisService extends ChangeNotifier {
       final macroGoal = trimmed
           .replaceFirst(RegExp(r'^(record\s+macro|start\s+recording|teach\s+jarvis)\s+', caseSensitive: false), '')
           .trim();
-      await MacroRecorderService.instance.startRecording(macroGoal.isNotEmpty ? macroGoal : 'Custom Task');
-      final reply = 'Macro recording engaged for "${macroGoal.isNotEmpty ? macroGoal : 'Custom Task'}", sir. Demonstrate the actions on your screen and say "save macro" when finished.';
+      final started = await MacroRecorderService.instance
+          .startRecording(macroGoal.isNotEmpty ? macroGoal : 'Custom Task');
+      final reply = started
+          ? 'ম্যাক্রো রেকর্ডিং শুরু হয়েছে, স্যার।'
+          : MacroRecorderService.localizedRecordingUnavailableMessage;
       _lastJarvisSpeech = reply;
       _phase = JarvisPhase.speaking;
-      _statusMessage = 'RECORDING MACRO: ${macroGoal.toUpperCase()}';
+      _statusMessage = started
+          ? 'RECORDING MACRO: ${macroGoal.toUpperCase()}'
+          : 'MACRO RECORDING UNAVAILABLE';
       notifyListeners();
       await _voice.speak(reply);
       if (_shouldListenContinuously) _standDown();
@@ -1358,12 +1589,15 @@ class JarvisService extends ChangeNotifier {
           lower.contains('dismiss');
       String reply;
       if (isOff) {
-        await FloatingCopilotService.instance.hideOverlay();
-        reply = 'Floating co-pilot dismissed, sir.';
+        final closed = await FloatingCopilotService.instance.hideOverlay();
+        reply = closed
+            ? 'Floating co-pilot dismissed, sir.'
+            : 'I could not dismiss the floating co-pilot, sir. Please try again.';
       } else {
-        await FloatingCopilotService.instance.activateOverlay();
-        reply =
-            'Holographic floating co-pilot active, sir. Standing by above active applications with contextual screen triage.';
+        final ok = await FloatingCopilotService.instance.activateOverlay();
+        reply = ok
+            ? 'Holographic floating co-pilot active, sir. Standing by above active applications with contextual screen triage.'
+            : 'I could not activate the floating co-pilot, sir. Overlay permission may be unavailable.';
       }
       _lastJarvisSpeech = reply;
       _phase = JarvisPhase.speaking;
@@ -2659,8 +2893,8 @@ Mastering the boundless road.
         if (lowerMacro.startsWith('stop recording') || lowerMacro.startsWith('save macro')) {
           final skill = await MacroRecorderService.instance.stopRecording();
           final reply = skill != null
-              ? 'Macro "${skill.goal}" saved and codified into AGENT.md, sir.'
-              : 'Macro recording concluded, sir.';
+              ? 'ম্যাক্রো "${skill.goal}" সংরক্ষিত ও AGENT.md-এ যুক্ত হয়েছে, স্যার।'
+              : MacroRecorderService.localizedRecordingUnavailableMessage;
           _lastJarvisSpeech = reply;
           _phase = JarvisPhase.speaking;
           notifyListeners();
@@ -2669,14 +2903,14 @@ Mastering the boundless road.
           final macroName = trimmed.replaceFirst(RegExp(r'^(run|replay)\s+macro\s+', caseSensitive: false), '').trim();
           final match = await SkillMemoryService.instance.findMatch(macroName);
           if (match != null) {
-            final reply = 'Replaying macro "${match.goal}", sir.';
+            final reply = 'ম্যাক্রো "${match.goal}" রিপ্লে করা হচ্ছে, স্যার।';
             _lastJarvisSpeech = reply;
             _phase = JarvisPhase.speaking;
             notifyListeners();
             await _voice.speak(reply);
             await MacroRecorderService.instance.replaySkill(match);
           } else {
-            final reply = 'No matching macro found for "$macroName", sir.';
+            final reply = '"$macroName" নামের কোনো ম্যাক্রো পাওয়া যায়নি, স্যার।';
             _lastJarvisSpeech = reply;
             _phase = JarvisPhase.speaking;
             notifyListeners();
@@ -2684,8 +2918,10 @@ Mastering the boundless road.
           }
         } else {
           final goal = intent.toolArg ?? 'Custom Task';
-          await MacroRecorderService.instance.startRecording(goal);
-          final reply = 'Macro recording started for "$goal", sir. Perform your actions, then say "save macro".';
+          final started = await MacroRecorderService.instance.startRecording(goal);
+          final reply = started
+              ? 'ম্যাক্রো রেকর্ডিং শুরু হয়েছে, স্যার।'
+              : MacroRecorderService.localizedRecordingUnavailableMessage;
           _lastJarvisSpeech = reply;
           _phase = JarvisPhase.speaking;
           notifyListeners();
@@ -2762,12 +2998,15 @@ Mastering the boundless road.
             rawCopilot.contains('dismiss');
         String copilotReply;
         if (isHide) {
-          await FloatingCopilotService.instance.hideOverlay();
-          copilotReply = 'Floating co-pilot dismissed, sir.';
+          final closed = await FloatingCopilotService.instance.hideOverlay();
+          copilotReply = closed
+              ? 'Floating co-pilot dismissed, sir.'
+              : 'I could not dismiss the floating co-pilot, sir. Please try again.';
         } else {
-          await FloatingCopilotService.instance.activateOverlay();
-          copilotReply =
-              'Holographic floating co-pilot active, sir. Hovering over active applications with live screen context triage.';
+          final ok = await FloatingCopilotService.instance.activateOverlay();
+          copilotReply = ok
+              ? 'Holographic floating co-pilot active, sir. Hovering over active applications with live screen context triage.'
+              : 'I could not activate the floating co-pilot, sir. Overlay permission may be unavailable.';
         }
         _lastJarvisSpeech = copilotReply;
         _phase = JarvisPhase.speaking;

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
 import 'ai_service.dart';
+import 'app_localization.dart';
 import 'calendar_reminder_service.dart';
 import 'commute_traffic_service.dart';
 import 'conversational_memory_service.dart';
@@ -396,14 +397,20 @@ Output ONLY a JSON array of strings:
   /// Vision: Analyzes current screen UI hierarchy and captures screenshot to explain what is visible.
   Future<String> analyzeCurrentScreen({String? userQuestion}) async {
     final automation = ScreenAutomationService.instance;
-    final isOnline = await automation.isServiceEnabled();
+    final isOnline = await automation.isRootReady();
     if (!isOnline) {
-      return 'Screen automation accessibility service is currently disabled, sir. Please enable it in Settings so I can observe your screen.';
+      return AppText.t(
+        'স্ক্রিন কন্ট্রোলের জন্য রুট অ্যাক্সেস প্রয়োজন। সেটিংস থেকে রুট অনুমতি দিন, তারপর আবার চেষ্টা করুন।',
+        'Root access is required for screen control. Grant root in Settings and try again.',
+      );
     }
 
     final dump = await automation.dumpScreen();
     if (dump.isEmpty) {
-      return 'The active screen appears to be blank or inaccessible at this moment, sir.';
+      return AppText.t(
+        'এই মুহূর্তে স্ক্রিনটি পড়া যাচ্ছে না বা খালি মনে হচ্ছে।',
+        'The screen cannot be read right now or appears empty.',
+      );
     }
 
     final query = userQuestion?.trim().isNotEmpty == true

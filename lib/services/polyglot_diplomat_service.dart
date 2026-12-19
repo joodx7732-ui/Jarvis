@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import 'gemini_tts_service.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'ai_service.dart';
 
 /// A single spoken translation turn in Polyglot Diplomat.
@@ -28,9 +28,12 @@ class PolyglotMessage {
 /// Supports instantaneous neural translation, phonetic transliteration, and native
 /// accent spoken voice playback.
 class PolyglotDiplomatService extends ChangeNotifier {
-  PolyglotDiplomatService._();
+  PolyglotDiplomatService._() {
+    _initTts();
+  }
 
   static final PolyglotDiplomatService instance = PolyglotDiplomatService._();
+  final FlutterTts _tts = FlutterTts();
 
   String _sourceLanguage = 'English';
   String _targetLanguage = 'Spanish';
@@ -39,7 +42,6 @@ class PolyglotDiplomatService extends ChangeNotifier {
   final List<PolyglotMessage> _history = [];
 
   static const List<String> supportedLanguages = [
-    'বাংলা',
     'English',
     'Spanish',
     'French',
@@ -57,7 +59,6 @@ class PolyglotDiplomatService extends ChangeNotifier {
   ];
 
   static const Map<String, String> _languageLocaleMap = {
-    'বাংলা': 'bn-IN',
     'English': 'en-US',
     'Spanish': 'es-ES',
     'French': 'fr-FR',
@@ -97,6 +98,14 @@ class PolyglotDiplomatService extends ChangeNotifier {
   set isAutoSpeakEnabled(bool val) {
     _isAutoSpeakEnabled = val;
     notifyListeners();
+  }
+
+  Future<void> _initTts() async {
+    try {
+      await _tts.setSpeechRate(0.5);
+      await _tts.setVolume(1.0);
+      await _tts.setPitch(1.0);
+    } catch (_) {}
   }
 
   /// Swaps source and target languages for natural two-way conversation.
@@ -167,8 +176,11 @@ Statement:
 
   /// Speaks text in the specified language using matching locale voice.
   Future<void> speakText(String text, {required String language}) async {
-    final locale = _languageLocaleMap[language] ?? 'en-US';
-    await GeminiTtsService.instance.speak(text, languageCode: locale);
+    try {
+      final locale = _languageLocaleMap[language] ?? 'en-US';
+      await _tts.setLanguage(locale);
+      await _tts.speak(text);
+    } catch (_) {}
   }
 }
 

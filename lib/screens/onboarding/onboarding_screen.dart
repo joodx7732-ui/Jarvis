@@ -2,12 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../../services/app_localization.dart';
 import '../../services/screen_automation_service.dart';
 import '../../services/settings_service.dart';
 import '../../theme/app_theme.dart';
 
-/// Multi-page first-run guide: welcome, accessibility setup, AI provider
-/// setup and runtime permissions.
+/// Multi-page first-run guide: welcome, root access setup, Gemini API key
+/// setup and runtime permissions. Bangla-first.
 class OnboardingScreen extends StatefulWidget {
   final VoidCallback onFinished;
   const OnboardingScreen({super.key, required this.onFinished});
@@ -25,16 +26,11 @@ class _OnboardingScreenState extends State<OnboardingScreen>
 
   int _page = 0;
   bool _serviceEnabled = false;
-  String _provider = 'deepseek';
-
-  bool get _isBn => _settings.appLanguage == 'bn';
-  String _lang(String bn, String en) => _isBn ? bn : en;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _provider = _settings.provider;
     _apiKeyController.text = _settings.apiKey;
     _refreshServiceState();
   }
@@ -53,7 +49,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   }
 
   Future<void> _refreshServiceState() async {
-    final enabled = await _automation.isServiceEnabled();
+    final enabled = await _automation.isRootReady();
     if (mounted) setState(() => _serviceEnabled = enabled);
   }
 
@@ -111,7 +107,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                 onPageChanged: (i) => setState(() => _page = i),
                 children: [
                   _welcomePage(theme),
-                  _accessibilityPage(theme),
+                  _rootPage(theme),
                   _aiPage(theme),
                   _permissionsPage(theme),
                 ],
@@ -127,12 +123,14 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                         duration: const Duration(milliseconds: 300),
                         curve: Curves.easeOutCubic,
                       ),
-                      child: Text(_lang('পেছনে', 'Back')),
+                      child: Text(context.t('পেছনে', 'Back')),
                     ),
                   const Spacer(),
                   FilledButton(
                     onPressed: _next,
-                    child: Text(_page == 3 ? _lang('শুরু করুন', 'Get Started') : _lang('চালিয়ে যান', 'Continue')),
+                    child: Text(_page == 3
+                        ? context.t('শুরু করুন', 'Get started')
+                        : context.t('পরবর্তী', 'Next')),
                   ),
                 ],
               ),
@@ -180,40 +178,83 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     return _pageShell(
       theme,
       icon: Icons.shield_outlined,
-      title: _lang('জে.এ.আর.ভি.আই.এস.-এর সঙ্গে পরিচিত হোন', 'Meet J.A.R.V.I.S.'),
-      subtitle: 'Your next-generation Stark autonomous AI companion & phone co-pilot. '
-          'Voice-first intelligence, mid-air air gestures, live charging telemetry, '
-          'and autonomous device automation.',
+      title: context.t('J.A.R.V.I.S.-এর সাথে পরিচয়', 'Meet J.A.R.V.I.S.'),
+      subtitle: context.t(
+        'আপনার পরবর্তী প্রজন্মের স্বায়ত্তশাসিত AI সঙ্গী ও ফোন সহ-চালক। '
+        'কণ্ঠ-নির্ভর বুদ্ধিমত্তা, এয়ার জেসচার, লাইভ চার্জিং টেলিমেট্রি '
+        'এবং রুট-ভিত্তিক ডিভাইস অটোমেশন।',
+        'Your next-generation autonomous AI companion and phone co-pilot. '
+        'Voice intelligence, air gestures, live charging telemetry '
+        'and root-based device automation.',
+      ),
       children: [
+        Row(
+          children: [
+            Text(context.t('ভাষা: ', 'Language: '),
+                style: theme.textTheme.bodySmall),
+            SegmentedButton<AppLanguage>(
+              segments: [
+                ButtonSegment(
+                    value: AppLanguage.bengali,
+                    label: Text(context.t('বাংলা', 'Bangla'))),
+                ButtonSegment(
+                    value: AppLanguage.english,
+                    label: Text(context.t('ইংরেজি', 'English'))),
+              ],
+              selected: {_settings.language},
+              onSelectionChanged: (value) async {
+                await _settings.setLanguage(value.first);
+                if (mounted) setState(() {});
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
         _featureRow(
           theme,
           Icons.record_voice_over_rounded,
-          'Hands-Free Voice Intelligence',
-          'Speak naturally with British neural voice, daily calendar & agenda briefings, and full phone actions.',
+          context.t('হ্যান্ডস-ফ্রি ভয়েস বুদ্ধিমত্তা', 'Hands-free voice intelligence'),
+          context.t(
+            'বাংলা বা ইংরেজি নিউরাল ভয়েসে স্বাভাবিকভাবে কথা বলুন, দৈনিক ক্যালেন্ডার ও এজেন্ডা ব্রিফিং শুনুন এবং ফোনের কাজ করান।',
+            'Talk naturally in Bangla or English neural voice, hear daily calendar and agenda briefings, and run phone tasks.',
+          ),
         ),
         _featureRow(
           theme,
           Icons.pan_tool_rounded,
-          'Iron Man Zero-Touch Air Gestures',
-          'Wave your hand in mid-air to skip music, hover to pause/play, or double-wave to capture screenshots.',
+          context.t('জিরো-টাচ এয়ার জেসচার', 'Zero-touch air gestures'),
+          context.t(
+            'হাত নাড়িয়ে গান স্কিপ, হোভার করে প্লে/পজ, বা ডাবল-ওয়েভে স্ক্রিনশট নিন।',
+            'Wave to skip tracks, hover to play/pause, or double-wave for a screenshot.',
+          ),
         ),
         _featureRow(
           theme,
           Icons.view_in_ar_rounded,
-          'Dual 3D Hologram HUD',
-          'Switch between the spinning Arc Reactor core and the 3D Iron Man hologram suit with reactive color shifts.',
+          context.t('ডুয়াল 3D হলোগ্রাম HUD', 'Dual 3D hologram HUD'),
+          context.t(
+            'ঘূর্ণায়মান Arc Reactor কোর ও 3D Iron Man হলোগ্রাম স্যুটের মধ্যে বদল করুন — রঙও প্রতিক্রিয়াশীল।',
+            'Switch between a rotating Arc Reactor core and a 3D Iron Man hologram suit with reactive colors.',
+          ),
         ),
         _featureRow(
           theme,
           Icons.security_rounded,
-          'Cyber Defense & Sentry Mode',
-          'Tactical anti-theft watchdog siren, Code Black emergency lockout, Wi-Fi device audit, and airspace radar.',
+          context.t('সাইবার ডিফেন্স ও সেন্ট্রি মোড', 'Cyber defence & sentry mode'),
+          context.t(
+            'অ্যান্টি-থেফট সাইরেন, Code Black ইমার্জেন্সি লকআউট, Wi-Fi ডিভাইস অডিট ও এয়ারস্পেস রাডার।',
+            'Anti-theft siren, Code Black emergency lockout, Wi-Fi device audit and airspace radar.',
+          ),
         ),
         _featureRow(
           theme,
           Icons.translate_rounded,
-          'Polyglot Diplomat & Optical Solver',
-          'Real-time spoken translation across 14+ languages and camera HUD solver for equations, code, and bills.',
+          context.t('পলিগ্লট অনুবাদক ও অপটিক্যাল সলভার',
+              'Polyglot translator & optical solver'),
+          context.t(
+            '১৪+ ভাষায় রিয়েল-টাইম অনুবাদ এবং ক্যামেরা HUD-এ সমীকরণ, কোড ও বিলের সমাধান।',
+            'Real-time translation in 14+ languages and camera-HUD solving for equations, code and bills.',
+          ),
         ),
       ],
     );
@@ -274,13 +315,17 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     );
   }
 
-  Widget _accessibilityPage(ThemeData theme) {
+  Widget _rootPage(ThemeData theme) {
     return _pageShell(
       theme,
-      icon: Icons.accessibility_new_outlined,
-      title: _lang('স্ক্রিন নিয়ন্ত্রণ চালু করুন', 'Enable screen control'),
-      subtitle: _lang('PrivateAgent অ্যান্ড্রয়েড অ্যাক্সেসিবিলিটি সার্ভিসের মাধ্যমে কাজ করে। এটি স্ক্রিন পড়তে ও বোতামে চাপ দিতে সাহায্য করে।', 'PrivateAgent works through an Android accessibility service. '
-          'This is what lets it read the screen and tap buttons for you.'),
+      icon: Icons.developer_mode_rounded,
+      title: context.t('রুট অ্যাক্সেস দিন', 'Grant root access'),
+      subtitle: context.t(
+        'স্ক্রিন পড়া, ট্যাপ, টাইপ, স্ক্রল ও স্ক্রিনশট সবকিছু রুটের '
+        'অনুমোদিত অ্যাকশনের মাধ্যমে চলে — কোনো অ্যাক্সেসিবিলিটি সার্ভিস ব্যবহার হয় না।',
+        'Screen reading, taps, typing, scrolling and screenshots all run through '
+        'allowlisted root actions — no accessibility service is used.',
+      ),
       children: [
         Card(
           child: Padding(
@@ -298,14 +343,14 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                 Expanded(
                   child: Text(
                     _serviceEnabled
-                        ? _lang('PrivateAgent স্ক্রিন নিয়ন্ত্রণ চালু আছে', 'PrivateAgent Screen Control is enabled')
-                        : _lang('PrivateAgent স্ক্রিন নিয়ন্ত্রণ বন্ধ', 'PrivateAgent Screen Control is OFF'),
+                        ? context.t('রুট সংযোগ সক্রিয় আছে', 'Root connection active')
+                        : context.t('রুট সংযোগ নেই', 'No root connection'),
                     style: theme.textTheme.titleSmall
                         ?.copyWith(fontWeight: FontWeight.w600),
                   ),
                 ),
                 IconButton(
-                  tooltip: _lang('আবার পরীক্ষা করুন', 'Re-check'),
+                  tooltip: context.t('আবার যাচাই', 'Check again'),
                   onPressed: _refreshServiceState,
                   icon: const Icon(Icons.refresh),
                 ),
@@ -315,21 +360,26 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         ),
         const SizedBox(height: 16),
         FilledButton.icon(
-          onPressed: () => _automation.openAccessibilitySettings(),
-          icon: const Icon(Icons.settings_accessibility),
-          label: Text(_lang('অ্যাক্সেসিবিলিটি সেটিংস খুলুন', 'Open Accessibility Settings')),
+          onPressed: () async {
+            await _automation.requestRootAccess();
+            await _refreshServiceState();
+          },
+          icon: const Icon(Icons.developer_mode_rounded),
+          label: Text(context.t('রুট অনুমতি চান', 'Request root access')),
         ),
         const SizedBox(height: 10),
         OutlinedButton.icon(
           onPressed: () => _automation.openAppInfoSettings(),
           icon: const Icon(Icons.info_outline),
-          label: Text(_lang('অ্যাপের তথ্য খুলুন', 'Open App Info (Android 13+ restricted settings)')),
+          label: Text(context.t('অ্যাপ ইনফো খুলুন', 'Open app info')),
         ),
         const SizedBox(height: 16),
         Text(
-          'On Android 13 and newer you may need to open App Info → ⋮ menu → '
-          '"Allow restricted settings" first, then enable "PrivateAgent '
-          'Screen Control" under Accessibility → Downloaded apps.',
+          context.t(
+            'ডিভাইসে root (su) চালু থাকলে এখানে অনুমতি চাইলে সুপারইউজার প্রম্পট আসবে। '
+            'root ছাড়া অ্যাপের কোনো কোর ফিচার চালু হবে না; প্রবেশের আগে root যাচাই করা হয়।',
+            'If the device is rooted (su), tapping here opens the superuser prompt. '
+            'Without root, no core feature starts; root is verified before the app opens.'),
           style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant, height: 1.5),
         ),
@@ -340,51 +390,51 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     return _pageShell(
       theme,
       icon: Icons.key_outlined,
-      title: 'Connect an AI brain',
-      subtitle: 'Pick an OpenAI-compatible provider and paste your API key. '
-          'You can change this any time in Settings.',
+      title: context.t('Gemini API কী যোগ করুন', 'Add a Gemini API key'),
+      subtitle: context.t(
+        'সব AI ফিচার Google Gemini ব্যবহার করে। আপনার নিজের API কী '
+        'নিচে দিন — এটি Android Keystore-এ এনক্রিপ্ট করে সংরক্ষিত থাকবে।',
+        'All AI features use Google Gemini. Add your own API key below — '
+        'it is encrypted in Android Keystore.',
+      ),
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final entry in SettingsService.providers.entries)
-              ChoiceChip(
-                label: Text(entry.value.label),
-                selected: _provider == entry.key,
-                onSelected: (_) {
-                  setState(() => _provider = entry.key);
-                  _settings.setProvider(entry.key);
-                },
-              ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        if (_provider == 'ollama')
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(
-              'Ollama runs fully on your machine — no API key needed. '
-              'Start it with OLLAMA_HOST=0.0.0.0 ollama serve, then use '
-              'adb reverse tcp:11434 tcp:11434 so the phone can reach it.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant, height: 1.5),
-            ),
-          ),
         TextField(
           controller: _apiKeyController,
           obscureText: true,
-          onChanged: (v) => _settings.setApiKey(v),
-          decoration: const InputDecoration(
-            labelText: 'API key',
-            hintText: 'sk-…',
-            prefixIcon: Icon(Icons.vpn_key_outlined),
+          onChanged: (v) async {
+            await _settings.setApiKey(v);
+            if (mounted) setState(() {});
+          },
+          decoration: InputDecoration(
+            labelText: context.t('Gemini API কী', 'Gemini API key'),
+            hintText: 'AIza…',
+            prefixIcon: const Icon(Icons.vpn_key_outlined),
           ),
         ),
+        if (_settings.hasApiKey && !_settings.isApiKeyPersisted) ...[
+          const SizedBox(height: 8),
+          Text(
+            context.t(
+              'নিরাপদ স্টোরেজে কী সংরক্ষণ করা যায়নি। পরে Settings → Gemini থেকে আবার চেষ্টা করুন।',
+              'The key could not be saved to secure storage. Retry later in Settings → Gemini.',
+            ),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: Colors.amberAccent,
+              height: 1.4,
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         Text(
-          'The key is stored only on this device. The model can be changed '
-          'later (default: ${_settings.model}).',
+          context.t(
+            'aistudio.google.com/apikey থেকে বিনামূল্যে কী তৈরি করুন। '
+            'পরে সেটিংস → Gemini থেকে মডেল বদলাতে পারবেন '
+            '(ডিফল্ট: ${SettingsService.defaultGeminiModel})। এখানে কী না দিলেও '
+            'পরে সেটিংস থেকে যোগ করা যাবে।',
+            'Create a free key at aistudio.google.com/apikey. '
+            'You can change the model later in Settings → Gemini '
+            '(default: ${SettingsService.defaultGeminiModel}). You may skip this now.',
+          ),
           style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant, height: 1.5),
         ),
@@ -396,15 +446,20 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     return _pageShell(
       theme,
       icon: Icons.verified_user_outlined,
-      title: 'Optional permissions',
-      subtitle: 'These unlock voice commands, the floating bubble, '
-          'notifications and contact search. Skip anything you don\'t need.',
+      title: context.t('ঐচ্ছিক অনুমতি', 'Optional permissions'),
+      subtitle: context.t(
+        'ভয়েস কমান্ড, ভাসমান বাবল, নোটিফিকেশন ও কনট্যাক্ট খোঁজার জন্য দরকার। '
+        'যা দরকার নেই তা এড়িয়ে যেতে পারেন।',
+        'Needed for voice commands, the floating bubble, notifications and contact lookup. '
+        'Skip anything you do not need.',
+      ),
       children: [
         _permissionTile(
           theme,
           icon: Icons.mic_none,
-          title: 'Microphone',
-          subtitle: 'Speak tasks instead of typing them',
+          title: context.t('মাইক্রোফোন', 'Microphone'),
+          subtitle: context.t('টাইপ না করে মুখে বলে কাজ দিন',
+              'Run tasks by voice instead of typing'),
           onTap: () async {
           await Permission.microphone.request();
         },
@@ -412,8 +467,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         _permissionTile(
           theme,
           icon: Icons.notifications_none,
-          title: 'Notifications',
-          subtitle: 'Task progress and completion alerts',
+          title: context.t('নোটিফিকেশন', 'Notifications'),
+          subtitle: context.t('কাজের অগ্রগতি ও শেষের অ্যালার্ট',
+              'Task progress and completion alerts'),
           onTap: () async {
             await Permission.notification.request();
           },
@@ -421,8 +477,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         _permissionTile(
           theme,
           icon: Icons.contacts_outlined,
-          title: 'Contacts',
-          subtitle: '“Call Mom”-style commands',
+          title: context.t('কনট্যাক্ট', 'Contacts'),
+          subtitle: context.t('“মাকে কল করো” জাতীয় কমান্ড',
+              'Commands like “call Mum”'),
           onTap: () async {
             await Permission.contacts.request();
           },
@@ -430,8 +487,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         _permissionTile(
           theme,
           icon: Icons.bubble_chart_outlined,
-          title: 'Floating bubble',
-          subtitle: 'Control the agent while using other apps',
+          title: context.t('ভাসমান বাবল', 'Floating bubble'),
+          subtitle: context.t('অন্য অ্যাপ ব্যবহারের সময়ও এজেন্ট নিয়ন্ত্রণ করুন',
+              'Control the agent while using other apps'),
           onTap: () async {
             await FlutterOverlayWindow.requestPermission();
           },
