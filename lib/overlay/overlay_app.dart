@@ -38,6 +38,14 @@ class _OverlayAppState extends State<OverlayApp>
 
   bool _expanded = false;
 
+  // Live reply bubble shown beside the orb (collapsed state only).
+  static const _sayWidth = 320;
+  static const _sayHeight = 150;
+  String? _sayText;
+  String? _chipText;
+  bool _sayResized = false;
+  Timer? _sayTimer;
+
   // JARVIS Real-Time Phase State
   String _jarvisPhase = 'idle'; // 'idle', 'listening', 'thinking', 'speaking', 'executing'
   String _jarvisStatus = 'STANDBY // SAY "HEY JARVIS"';
@@ -74,6 +82,7 @@ class _OverlayAppState extends State<OverlayApp>
   @override
   void dispose() {
     _subscription?.cancel();
+    _sayTimer?.cancel();
     _reactorController.dispose();
     super.dispose();
   }
@@ -91,6 +100,14 @@ class _OverlayAppState extends State<OverlayApp>
           _jarvisPhase = decoded['phase']?.toString() ?? _jarvisPhase;
           _jarvisStatus = decoded['status']?.toString() ?? _jarvisStatus;
         });
+      } else if (type == 'live_say') {
+        _showSay(decoded['text']?.toString() ?? '');
+      } else if (type == 'live_status') {
+        final name = decoded['text']?.toString() ?? '';
+        if (name.isNotEmpty) {
+          setState(() => _chipText = name.replaceAll('_', ' '));
+          _restartSayTimer();
+        }
       } else if (type == 'screen_summary') {
         setState(() {
           _screenSummary = decoded['summary']?.toString();
@@ -110,9 +127,51 @@ class _OverlayAppState extends State<OverlayApp>
     }));
   }
 
+  void _restartSayTimer() {
+    _sayTimer?.cancel();
+    _sayTimer = Timer(const Duration(seconds: 7), _hideSay);
+  }
+
+  Future<void> _showSay(String text) async {
+    if (!mounted || text.trim().isEmpty || _expanded) return;
+    setState(() => _sayText = text.trim());
+    _restartSayTimer();
+    if (!_sayResized) {
+      _sayResized = true;
+      try {
+        await FlutterOverlayWindow.resizeOverlay(_sayWidth, _sayHeight, true);
+      } catch (e) {
+        debugPrint('[OverlayApp] say resize failed: $e');
+      }
+    }
+  }
+
+  Future<void> _hideSay() async {
+    _sayTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _sayText = null;
+      _chipText = null;
+    });
+    if (_sayResized && !_expanded) {
+      _sayResized = false;
+      try {
+        await FlutterOverlayWindow.resizeOverlay(_bubbleSize, _bubbleSize, true);
+      } catch (e) {
+        debugPrint('[OverlayApp] say collapse failed: $e');
+      }
+    }
+  }
+
   Future<void> _expand() async {
     if (!mounted) return;
-    setState(() => _expanded = true);
+    _sayTimer?.cancel();
+    _sayResized = false;
+    setState(() {
+      _expanded = true;
+      _sayText = null;
+      _chipText = null;
+    });
     try {
       await FlutterOverlayWindow.resizeOverlay(
           _panelWidth, _panelHeight, false);
@@ -140,7 +199,9 @@ class _OverlayAppState extends State<OverlayApp>
       theme: AppTheme.dark(),
       home: Material(
         type: MaterialType.transparency,
-        child: _expanded ? _buildPanel() : _buildBubble(),
+        child: _expanded
+            ? _buildPanel()
+            : (_sayText != null ? _buildBubbleWithSay() : _buildBubble()),
       ),
     );
   }
@@ -212,6 +273,75 @@ class _OverlayAppState extends State<OverlayApp>
           },
         ),
       ),
+    );
+  }
+
+  /// Orb on the right with the assistant's reply bubble on its left, and a
+  /// small status chip (current tool) under the orb.
+  Widget _buildBubbleWithSay() {
+    final color = _currentColor;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xEE04201C),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: color.withValues(alpha: 0.7), width: 1),
+              boxShadow: [
+                BoxShadow(color: color.withValues(alpha: 0.35), blurRadius: 10),
+              ],
+            ),
+            child: Text(
+              _sayText ?? '',
+              maxLines: 6,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 11,
+                height: 1.25,
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+                decoration: TextDecoration.none,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        SizedBox(
+          width: 96,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(width: 90, height: 90, child: _buildBubble()),
+              if (_chipText != null)
+                Container(
+                  margin: const EdgeInsets.only(top: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xEE04201C),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: color.withValues(alpha: 0.6)),
+                  ),
+                  child: Text(
+                    _chipText!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 9,
+                      color: Colors.white,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 

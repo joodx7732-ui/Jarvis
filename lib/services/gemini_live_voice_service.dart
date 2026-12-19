@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/task_history_entry.dart';
@@ -238,6 +240,14 @@ ${AppText.responseLanguageRule}''';
     return double.tryParse(value?.toString() ?? '') ?? fallback;
   }
 
+  /// Sends a small event to the floating overlay (no-op when it is not shown).
+  Future<void> _pushOverlay(Map<String, dynamic> data) async {
+    try {
+      if (!await FlutterOverlayWindow.isActive()) return;
+      await FlutterOverlayWindow.shareData(jsonEncode(data));
+    } catch (_) {}
+  }
+
   Future<void> _handleToolCalls(List<dynamic> calls) async {
     final responses = <Map<String, dynamic>>[];
     for (final raw in calls) {
@@ -249,6 +259,7 @@ ${AppText.responseLanguageRule}''';
       final args = rawArgs is Map
           ? Map<String, dynamic>.from(rawArgs)
           : <String, dynamic>{};
+      unawaited(_pushOverlay({'type': 'live_status', 'text': name}));
       final result = await _executeLiveTool(name, args);
       responses.add({'id': id, 'name': name, 'response': result});
     }
@@ -430,7 +441,10 @@ ${AppText.responseLanguageRule}''';
         break;
       case 'assistantTranscript':
         final text = (event['text'] ?? '').toString();
-        if (text.isNotEmpty) assistantTranscript.value = text;
+        if (text.isNotEmpty) {
+          assistantTranscript.value = text;
+          unawaited(_pushOverlay({'type': 'live_say', 'text': text}));
+        }
         break;
       case 'turnComplete':
         // Final transcript chunks already arrived via userTranscript/
