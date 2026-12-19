@@ -1817,34 +1817,19 @@ class JarvisService extends ChangeNotifier {
       return;
     }
 
-    // 3e-6b. Direct hybrid device control: accessibility/root screen actions,
-    // file manager, APK lifecycle, SMS/notification replies and app context.
+    // 3e-6b. Direct root device control: screen actions, file manager,
+    // APK lifecycle, SMS/notification replies and app context.
     final device = DeviceControlService.instance;
     final deviceCommand = _normalizeBanglaDeviceCommand(trimmed);
     final deviceLower = deviceCommand.toLowerCase();
 
-    if (deviceLower == 'automation status' ||
+    if (deviceLower == 'root status' ||
         deviceLower == 'control status' ||
-        deviceLower == 'accessibility status' ||
-        deviceLower.contains('enable accessibility') ||
-        deviceLower.contains('turn on accessibility')) {
-      if (deviceLower.contains('enable') || deviceLower.contains('turn on')) {
-        await _automation.openAccessibilitySettings();
-        await _finishDirectCommand(
-          'Accessibility settings opened, sir. Enable JARVIS Screen Control there.',
-          'ACCESSIBILITY SETTINGS',
-        );
-        return;
-      }
+        deviceLower == 'automation status') {
       final rootReady = await _automation.isRootReady();
-      final accConnected = await _automation.isAccessibilityConnected();
-      final accEnabled = await _automation.isAccessibilityEnabled();
-      final accState = accConnected
-          ? 'connected'
-          : (accEnabled ? 'enabled but not connected' : 'off');
       await _finishDirectCommand(
-        'Screen automation: accessibility $accState; root ${rootReady ? 'active' : 'unavailable'}, sir.',
-        'AUTOMATION STATUS',
+        'Root screen control is ${rootReady ? 'active' : 'unavailable'}, sir.',
+        'ROOT STATUS',
       );
       return;
     }
@@ -1952,7 +1937,7 @@ class JarvisService extends ChangeNotifier {
       await _finishDirectCommand(
         shot != null
             ? 'Screenshot captured, sir.'
-            : 'Screenshot failed, sir. Check accessibility or root access.',
+            : 'Screenshot failed, sir. Check root (su) access.',
         shot != null ? 'SCREENSHOT SECURED' : 'SCREENSHOT FAILED',
       );
       return;

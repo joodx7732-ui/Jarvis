@@ -632,7 +632,7 @@ class _JarvisHudWidgetState extends State<JarvisHudWidget>
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Icon(
-                                          isArc ? Icons.blur_circular_rounded : Icons.accessibility_new_rounded,
+                                          isArc ? Icons.blur_circular_rounded : Icons.developer_mode_rounded,
                                           size: 13,
                                           color: podColor,
                                         ),

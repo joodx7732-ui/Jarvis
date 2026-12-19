@@ -420,7 +420,7 @@ class JarvisToolsService {
         'Battery is at $battText. '
         'Audio volume is at $volPercent%. '
         'Display brightness is at $brightPercent. '
-        'Screen automation is ${serviceOn ? 'online' : 'offline'}.';
+        'Root screen control is ${serviceOn ? 'online' : 'offline'}.';
   }
 
   // ------------------------------------------------------------------

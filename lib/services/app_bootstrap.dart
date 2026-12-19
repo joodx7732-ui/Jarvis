@@ -15,7 +15,7 @@ import 'task_executor.dart';
 import 'telegram_service.dart';
 import 'todo_service.dart';
 
-/// Initializes the core agent stack once accessibility or root access is verified.
+/// Initializes the core agent stack after root access is verified.
 class AppBootstrap {
   AppBootstrap._();
 

@@ -496,9 +496,9 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Autonomous Macro Recorder — interactive recording is disabled without
-  /// an Accessibility Service; the toggle is kept for settings compatibility
-  /// and defaults to false.
+  /// Autonomous Macro Recorder — live recording is unavailable in this
+  /// root-only build; the toggle is kept for settings compatibility and
+  /// defaults to false.
   bool get macroRecorderEnabled =>
       _prefs?.getBool('macro_recorder_enabled') ?? false;
   Future<void> setMacroRecorderEnabled(bool value) async {

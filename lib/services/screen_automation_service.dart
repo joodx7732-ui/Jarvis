@@ -4,13 +4,11 @@ import '../models/screen_node.dart';
 import 'app_localization.dart';
 import 'root_service.dart';
 
-/// Hybrid screen control backed by the Android Accessibility Service with a
-/// root (`su`) fallback.
+/// Root-only screen control.
 ///
-/// MainActivity prefers `AgentAccessibilityService` for UI dumps, gestures,
-/// typing, screenshots and macro recording. When accessibility is unavailable
-/// it falls back to the native [RootBridge] allowlist (`input`, `uiautomator`,
-/// `screencap`). Automation is considered ready when either backend is active.
+/// All UI reading and gestures go through MainActivity's native root allowlist
+/// (`input`, `uiautomator`, `screencap`). The MethodChannel name is kept as
+/// The channel name is retained for compatibility only.
 class ScreenAutomationService {
   ScreenAutomationService._();
   static final ScreenAutomationService instance = ScreenAutomationService._();
@@ -32,102 +30,26 @@ class ScreenAutomationService {
   // Root status / settings shortcuts
   // ------------------------------------------------------------------
 
-  /// True when root (su) is available.
+  /// True when root (su) is available for screen control.
   Future<bool> isRootReady() => RootService.instance.isRootAvailable();
 
-  /// Original-repo compatibility: true while AgentAccessibilityService is
-  /// bound. This is the strongest signal that screen control is live.
-  Future<bool> isServiceEnabled() async {
-    try {
-      return await _channel.invokeMethod<bool>('isServiceEnabled') ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// True when the user has enabled JARVIS in Android accessibility settings.
-  Future<bool> isAccessibilityEnabled() async {
-    try {
-      return await _channel.invokeMethod<bool>('isAccessibilityServiceEnabled') ??
-          false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// True while AgentAccessibilityService is bound and connected.
-  Future<bool> isAccessibilityConnected() async {
-    try {
-      return await _channel
-              .invokeMethod<bool>('isAccessibilityServiceConnected') ??
-          false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Opens Android's accessibility settings so the user can enable JARVIS.
-  Future<bool> openAccessibilitySettings() async {
-    try {
-      return await _channel.invokeMethod<bool>('openAccessibilitySettings') ??
-          false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// True when either accessibility or root can drive the screen.
+  /// Root-only automation readiness.
   Future<bool> isAutomationReady({bool forceRootProbe = false}) async {
-    final root = await RootService.instance
-        .isRootAvailable(force: forceRootProbe);
-    final accessibility =
-        await isAccessibilityEnabled() || await isAccessibilityConnected();
-    final ready = root || accessibility;
+    final ready = await RootService.instance.isRootAvailable(force: forceRootProbe);
     _lastError = ready
         ? null
         : AppText.t(
-            'অ্যাক্সেসিবিলিটি সার্ভিস বা রুট (su) কোনোটিই সক্রিয় নেই। '
-            'স্ক্রিন কন্ট্রোলের জন্য অন্তত একটি চালু করুন।',
-            'Neither Accessibility Service nor root (su) is active. '
-            'Enable at least one for screen control.',
+            'রুট (su) অ্যাক্সেস নেই। স্ক্রিন কন্ট্রোলের জন্য রুট প্রয়োজন।',
+            'Root (su) access unavailable. Root is required for screen control.',
           );
     return ready;
   }
 
+  /// Backward-compatible alias — now strictly root-backed.
+  Future<bool> isServiceEnabled() => isAutomationReady();
+
   /// Triggers the root authorization prompt.
   Future<bool> requestRootAccess() => RootService.instance.requestRoot();
-
-  // ------------------------------------------------------------------
-  // Macro recording (accessibility only)
-  // ------------------------------------------------------------------
-
-  Future<bool> startMacroRecording() async {
-    try {
-      return await _channel.invokeMethod<bool>('startMacroRecording') ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<List<Map<String, dynamic>>> stopMacroRecording() async {
-    try {
-      final raw = await _channel.invokeListMethod<dynamic>('stopMacroRecording');
-      return (raw ?? const [])
-          .whereType<Map>()
-          .map((e) => e.map((k, v) => MapEntry('$k', v)))
-          .toList(growable: false);
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  Future<bool> isMacroRecording() async {
-    try {
-      return await _channel.invokeMethod<bool>('isMacroRecording') ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
 
   Future<void> openAppInfoSettings() =>
       _channel.invokeMethod<void>('openAppInfoSettings');
@@ -145,8 +67,7 @@ class ScreenAutomationService {
   // Screen reading (root: uiautomator dump)
   // ------------------------------------------------------------------
 
-  /// Dumps the current screen hierarchy through accessibility, falling back
-  /// to root's `uiautomator`. Returns an empty list on failure.
+  /// Dumps the current screen hierarchy through root `uiautomator`.
   Future<List<ScreenNode>> dumpScreen() async {
     try {
       final raw = await _channel.invokeListMethod<dynamic>('dumpScreen');
@@ -173,14 +94,14 @@ class ScreenAutomationService {
     }
   }
 
-  /// Base64-encoded PNG of the screen (accessibility first, root fallback).
+  /// Base64-encoded PNG of the screen (root `screencap`).
   Future<String?> takeScreenshotBase64() async {
     try {
       final res = await _channel.invokeMethod<String>('takeScreenshot');
       if (res == null || res.isEmpty) {
         _lastError = AppText.t(
-            'স্ক্রিনশট নেওয়া যায়নি। অ্যাক্সেসিবিলিটি বা রুট যাচাই করুন।',
-            'Could not capture the screen. Check accessibility or root.');
+            'স্ক্রিনশট নেওয়া যায়নি। রুট (su) যাচাই করুন।',
+            'Could not capture the screen. Check root (su).');
         return null;
       }
       _lastError = null;

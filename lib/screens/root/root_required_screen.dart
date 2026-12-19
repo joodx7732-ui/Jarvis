@@ -6,7 +6,7 @@ import '../../services/app_localization.dart';
 import '../../services/screen_automation_service.dart';
 import '../../services/settings_service.dart';
 
-/// Blocks the app until the accessibility service or root access is available.
+/// Blocks the app until root (su) access is available.
 class RootRequiredScreen extends StatelessWidget {
   final bool checking;
   final bool rootLost;
@@ -27,35 +27,31 @@ class RootRequiredScreen extends StatelessWidget {
     } catch (_) {}
   }
 
-  Future<void> _openAccessibility() async {
-    try {
-      await ScreenAutomationService.instance.openAccessibilitySettings();
-    } catch (_) {}
-  }
-
   @override
   Widget build(BuildContext context) {
     final settings = SettingsService.instance;
     final theme = Theme.of(context);
     final title = rootLost
-        ? context.t('অটোমেশন অ্যাক্সেস বন্ধ হয়ে গেছে', 'Automation access was lost')
-        : context.t('স্ক্রিন কন্ট্রোল অ্যাক্সেস প্রয়োজন', 'Screen-control access required');
+        ? context.t('রুট অ্যাক্সেস হারিয়ে ফেলেছি', 'Root access was lost')
+        : context.t('এই অ্যাপের জন্য রুট আবশ্যক', 'Root access is required');
     final body = rootLost
         ? context.t(
-            'অ্যাক্সেসিবিলিটি সার্ভিস এবং রুট (su) — দুটোই এখন পাওয়া যাচ্ছে না। '
-            'নিরাপত্তার কারণে এজেন্ট কাজগুলো বন্ধ করা হয়েছে। '
-            'যেকোনো একটি চালু করে “আবার যাচাই” চাপুন।',
-            'Both the accessibility service and root (su) are unavailable. '
-            'Agent work was stopped for safety. Enable either one and tap “Check again”.',
+            'রুট (su) অনুমতি প্রত্যাহার করা হয়েছে বা su আর কাজ করছে না। '
+            'নিরাপত্তার কারণে সমস্ত এজেন্ট কাজ বন্ধ করে দেওয়া হয়েছে। '
+            'আবার অনুমতি দিয়ে “আবার যাচাই” চাপুন।',
+            'Root authorization was revoked or su stopped working. '
+            'All agent features have been stopped for safety. '
+            'Grant root again and tap “Check again”.',
           )
         : context.t(
-            'স্ক্রিন পড়া, ট্যাপ, টাইপ, স্ক্রল, স্ক্রিনশট ও অ্যাপ কন্ট্রোলের জন্য '
-            'অ্যাক্সেসিবিলিটি সার্ভিস অথবা রুট (su) — যেকোনো একটি চালু থাকলেই যথেষ্ট। '
-            'নিচের বাটন থেকে অ্যাক্সেসিবিলিটি সেটিংস খুলে JARVIS Screen Control চালু করুন, '
-            'অথবা রুট অনুমতি দিন।',
-            'Screen reading, taps, typing, scrolling, screenshots and app control need '
-            'either the accessibility service or root (su). Open accessibility settings '
-            'below and enable JARVIS Screen Control, or grant root access.',
+            'JARVIS শুধুমাত্র root-ভিত্তিক ডিভাইসে চলে। স্ক্রিন পড়া, ট্যাপ, টাইপ, '
+            'স্ক্রল, স্ক্রিনশট, ফাইল ও অ্যাপ কন্ট্রোলের জন্য su অ্যাক্সেস দরকার। '
+            'Magisk, KernelSU বা Kitsune Superuser ইনস্টল করুন, '
+            'অনুমতি দিয়ে নিচের বাটন দিয়ে যাচাই করুন।',
+            'JARVIS runs only on rooted devices. Screen reading, taps, typing, '
+            'scrolling, screenshots, file and app control need su access. '
+            'Install Magisk, KernelSU or Kitsune Superuser, grant permission, '
+            'then verify with the button below.',
           );
 
     return Scaffold(
@@ -141,19 +137,6 @@ class RootRequiredScreen extends StatelessWidget {
                       ),
                     )
                   else ...[
-                    SizedBox(
-                      width: double.infinity,
-                      height: 50,
-                      child: FilledButton.icon(
-                        onPressed: _openAccessibility,
-                        icon: const Icon(Icons.accessibility_new_rounded),
-                        label: Text(context.t(
-                          'অ্যাক্সেসিবিলিটি সেটিংস খুলুন',
-                          'Open accessibility settings',
-                        )),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,
                       height: 50,

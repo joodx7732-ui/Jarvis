@@ -180,7 +180,6 @@ class _PermissionsScreenState extends State<PermissionsScreen>
               for (final p in _service.permissions.where(
                 (p) =>
                     p.type == AppPermissionType.microphone ||
-                    p.type == AppPermissionType.accessibility ||
                     p.type == AppPermissionType.root ||
                     p.type == AppPermissionType.overlay ||
                     p.type == AppPermissionType.batteryOptimization,
@@ -309,30 +308,16 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                           size: 14,
                         ),
                         label: Text(
-                          p.type == AppPermissionType.accessibility
-                              ? context.t('অ্যাক্সেসিবিলিটি চালু করুন',
-                                  'Enable accessibility')
-                              : (p.type == AppPermissionType.root
-                                  ? context.t('রুট অনুমতি দিন', 'Grant root access')
-                                  : (p.isSystemSettingsOnly
-                                      ? context.t('সেটিংস খুলুন', 'Open settings')
-                                      : context.t('অনুমতি দিন', 'Grant'))),
+                          p.type == AppPermissionType.root
+                              ? context.t('রুট অনুমতি দিন', 'Grant root access')
+                              : (p.isSystemSettingsOnly
+                                  ? context.t('সেটিংস খুলুন', 'Open settings')
+                                  : context.t('অনুমতি দিন', 'Grant')),
                           style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                         ),
                         onPressed: () async {
                           final ok = await _service.requestPermission(p.type);
                           if (!context.mounted) return;
-                          if (p.type == AppPermissionType.accessibility) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(context.t(
-                                  'অ্যাক্সেসিবিলিটি সেটিংসে JARVIS Screen Control চালু করুন, তারপর ফিরে এসে রিফ্রেশ চাপুন।',
-                                  'Enable JARVIS Screen Control in accessibility settings, then return and refresh.',
-                                )),
-                                duration: const Duration(seconds: 4),
-                              ),
-                            );
-                          }
                           if (p.type == AppPermissionType.root) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(

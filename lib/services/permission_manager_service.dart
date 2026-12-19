@@ -11,7 +11,6 @@ enum AppPermissionType {
   sms,
   contacts,
   notifications,
-  accessibility,
   root,
   overlay,
   notificationListener,
@@ -62,9 +61,6 @@ class PermissionManagerService extends ChangeNotifier {
     final batteryStatus = await Permission.ignoreBatteryOptimizations.isGranted;
 
     final rootStatus = await ScreenAutomationService.instance.isRootReady();
-    final accessibilityStatus = await ScreenAutomationService.instance
-            .isAccessibilityEnabled() ||
-        await ScreenAutomationService.instance.isAccessibilityConnected();
     final overlayStatus = await FlutterOverlayWindow.isPermissionGranted();
     final notifListenerStatus =
         await InboxService.instance.isNotificationListenerEnabled();
@@ -104,29 +100,13 @@ class PermissionManagerService extends ChangeNotifier {
         isSystemSettingsOnly: true,
       ),
       AppPermissionInfo(
-        type: AppPermissionType.accessibility,
-        title: AppText.t(
-          'অ্যাক্সেসিবিলিটি স্ক্রিন কন্ট্রোল',
-          'Accessibility screen control',
-        ),
-        description: AppText.t(
-          'স্ক্রিন পড়া, ট্যাপ, টাইপ, স্ক্রল, স্ক্রিনশট ও ম্যাক্রো রেকর্ডিং দ্রুত ও নির্ভরযোগ্য করে। '
-          'অ্যাক্সেসিবিলিটি বা রুট — যেকোনো একটি সক্রিয় থাকলেই অটোমেশন চলে।',
-          'Provides fast, reliable screen reading, taps, typing, scrolling, screenshots and macro recording. '
-          'Either accessibility or root is enough for automation.',
-        ),
-        icon: Icons.accessibility_new_rounded,
-        isGranted: accessibilityStatus,
-        isSystemSettingsOnly: true,
-      ),
-      AppPermissionInfo(
         type: AppPermissionType.root,
         title: AppText.t('রুট অ্যাক্সেস (su)', 'Root access (su)'),
         description: AppText.t(
-          'ফাইল ম্যানেজার, APK ইনস্টল/আনইনস্টল, অ্যাপ কন্ট্রোল, স্ক্রিনশট ও অ্যাক্সেসিবিলিটি না থাকলে '
-          'ব্যাকআপ ইনপুট নিয়ন্ত্রণ সক্রিয় করে। শুধুমাত্র অনুমোদিত অ্যাকশন চলে।',
-          'Enables the file manager, APK install/uninstall, app control, screenshots and backup input control '
-          'when accessibility is unavailable. Only allowlisted actions run.',
+          'স্ক্রিন পড়া, ট্যাপ, টাইপ, স্ক্রল, স্ক্রিনশট, ফাইল ম্যানেজার, APK ইনস্টল/আনইনস্টল ও অ্যাপ কন্ট্রোল '
+          'শুধুমাত্র অনুমোদিত root (su) অ্যাকশনের মাধ্যমে চালু করে।',
+          'Enables screen reading, taps, typing, scrolling, screenshots, file manager, APK install/uninstall and app control '
+          'only through allowlisted root (su) actions.',
         ),
         icon: Icons.developer_mode_rounded,
         isGranted: rootStatus,
@@ -186,10 +166,6 @@ class PermissionManagerService extends ChangeNotifier {
         final status = await Permission.notification.request();
         await refresh();
         return status.isGranted;
-
-      case AppPermissionType.accessibility:
-        await ScreenAutomationService.instance.openAccessibilitySettings();
-        return false;
 
       case AppPermissionType.root:
         final ok = await ScreenAutomationService.instance.requestRootAccess();

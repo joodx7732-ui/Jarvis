@@ -25,7 +25,7 @@ enum ExecutorState { idle, running, paused }
 
 /// The heart of PrivateAgent: the observe -> think -> act feedback loop.
 ///
-/// 1. Verifies accessibility or root screen-control access is available.
+/// 1. Verifies root (su) screen-control access is available.
 /// 2. Tries skill-memory replay (macro) before spending LLM tokens.
 /// 3. Otherwise loops: dump screen -> ask LLM for one JSON action ->
 ///    execute -> repeat, with step caps, repeat-action detection and a
@@ -296,13 +296,13 @@ class TaskExecutor extends ChangeNotifier {
 
     TaskStatus status = TaskStatus.failed;
     try {
-      // 1. Automation gate: accessibility service or root fallback.
+      // 1. Root gate.
       if (!await _automation.isAutomationReady()) {
         _log(
           ChatMessage.error(
             AppText.t(
-                'স্ক্রিন কন্ট্রোলের অ্যাক্সেস নেই। অ্যাক্সেসিবিলিটি সার্ভিস চালু করুন বা রুট (su) অনুমতি দিন।',
-                'No screen-control access. Enable the accessibility service or grant root (su).'),
+                'রুট (su) অ্যাক্সেস নেই। ডিভাইসে রুট অনুমতি দিয়ে আবার চেষ্টা করুন।',
+                'Root (su) access unavailable. Grant root on the device and try again.'),
           ),
         );
         return status;
@@ -443,7 +443,7 @@ class TaskExecutor extends ChangeNotifier {
       }
 
       final ok = await _performAction(decision, nodes);
-      // Root injection has no gesture-completion callback like accessibility
+      // Root injection has no gesture-completion callback
       // did. A short settle keeps the next dump from racing the UI animation.
       await Future<void>.delayed(const Duration(milliseconds: 120));
       _executedSteps.add(decision);

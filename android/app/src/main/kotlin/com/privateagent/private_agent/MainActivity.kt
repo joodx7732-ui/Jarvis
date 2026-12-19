@@ -1,7 +1,6 @@
 package com.privateagent.private_agent
 
 import android.app.ActivityManager
-import android.content.ComponentName
 import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
@@ -50,8 +49,8 @@ import kotlin.math.sqrt
  *  - `com.privateagent/secure`  — Android Keystore-backed credential storage
  *  - `com.privateagent/speech`  — continuous hands-free voice recognition
  *
- * Screen control (tap/swipe/scroll/type/screenshot/UI dump) prefers the
- * Accessibility Service and falls back to root (su) when it is unavailable.
+ * Screen control (tap/swipe/scroll/type/screenshot/UI dump) runs only through
+ * the validated root (su) allowlist. There is no Accessibility Service.
  */
 class MainActivity : FlutterActivity() {
 
@@ -1001,52 +1000,6 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
-                    "isAccessibilityServiceConnected" -> {
-                        result.success(AgentAccessibilityService.isConnected)
-                    }
-
-                    // Original-repo compatibility: ScreenAutomationService
-                    // called this to gate all agent work.
-                    "isServiceEnabled" -> {
-                        result.success(AgentAccessibilityService.isConnected)
-                    }
-
-                    "isAccessibilityServiceEnabled" -> {
-                        try {
-                            val enabledSetting = Settings.Secure.getInt(
-                                contentResolver,
-                                Settings.Secure.ACCESSIBILITY_ENABLED,
-                                0
-                            ) == 1
-                            val services = Settings.Secure.getString(
-                                contentResolver,
-                                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                            ) ?: ""
-                            val full = ComponentName(
-                                this,
-                                AgentAccessibilityService::class.java
-                            ).flattenToString().lowercase()
-                            val short = ComponentName(
-                                this,
-                                AgentAccessibilityService::class.java
-                            ).flattenToShortString().lowercase()
-                            val entries = services.split(':').map { it.trim().lowercase() }
-                            result.success(
-                                enabledSetting && (entries.contains(full) || entries.contains(short))
-                            )
-                        } catch (_: Exception) {
-                            result.success(false)
-                        }
-                    }
-
-                    "openAccessibilitySettings" -> {
-                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        startActivity(intent)
-                        result.success(true)
-                    }
-
                     "sendSms" -> {
                         val address = call.argument<String>("address")?.trim().orEmpty()
                         val body = call.argument<String>("body") ?: ""
@@ -1112,125 +1065,76 @@ class MainActivity : FlutterActivity() {
                     }
 
                     // ---------------------------------------------------------
-                    // Hybrid screen control: prefer the Accessibility Service
-                    // (fast, no su round-trip), fall back to the validated root
-                    // allowlist when accessibility is not connected.
+                    // Root-only screen control through the validated allowlist.
                     // ---------------------------------------------------------
                     "dumpScreen" -> {
-                        val acc = AgentAccessibilityService.instance
-                        if (acc != null) {
-                            result.success(acc.dumpScreen())
-                        } else {
-                            runRootAction("dump_ui", emptyMap()) { res ->
-                                val data = res["data"]
-                                @Suppress("UNCHECKED_CAST")
-                                val nodes = if (res["success"] == true) {
-                                    (data as? List<Map<String, Any>>) ?: emptyList()
-                                } else {
-                                    emptyList()
-                                }
-                                result.success(nodes)
+                        runRootAction("dump_ui", emptyMap()) { res ->
+                            val data = res["data"]
+                            @Suppress("UNCHECKED_CAST")
+                            val nodes = if (res["success"] == true) {
+                                (data as? List<Map<String, Any>>) ?: emptyList()
+                            } else {
+                                emptyList()
                             }
+                            result.success(nodes)
                         }
                     }
 
                     "takeScreenshot" -> {
-                        val acc = AgentAccessibilityService.instance
-                        if (acc != null) {
-                            acc.takeScreenshotBase64(result)
-                        } else {
-                            runRootAction("screenshot", emptyMap()) { res ->
-                                val data = res["data"]
-                                result.success(
-                                    if (res["success"] == true && data is String) data else null
-                                )
-                            }
+                        runRootAction("screenshot", emptyMap()) { res ->
+                            val data = res["data"]
+                            result.success(
+                                if (res["success"] == true && data is String) data else null
+                            )
                         }
                     }
 
                     "clickAt" -> {
-                        val x = (call.argument<Number>("x") ?: 0).toFloat()
-                        val y = (call.argument<Number>("y") ?: 0).toFloat()
-                        val acc = AgentAccessibilityService.instance
-                        if (acc != null) {
-                            acc.clickAt(x, y, result)
-                        } else {
-                            runRootAction(
-                                "tap",
-                                mapOf("x" to x.toInt(), "y" to y.toInt())
-                            ) { res ->
-                                result.success(res["success"] == true)
-                            }
+                        val x = (call.argument<Number>("x") ?: 0).toInt()
+                        val y = (call.argument<Number>("y") ?: 0).toInt()
+                        runRootAction("tap", mapOf("x" to x, "y" to y)) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
                     "swipe" -> {
-                        val sx = (call.argument<Number>("startX") ?: 0).toFloat()
-                        val sy = (call.argument<Number>("startY") ?: 0).toFloat()
-                        val ex = (call.argument<Number>("endX") ?: 0).toFloat()
-                        val ey = (call.argument<Number>("endY") ?: 0).toFloat()
+                        val sx = (call.argument<Number>("startX") ?: 0).toInt()
+                        val sy = (call.argument<Number>("startY") ?: 0).toInt()
+                        val ex = (call.argument<Number>("endX") ?: 0).toInt()
+                        val ey = (call.argument<Number>("endY") ?: 0).toInt()
                         val duration = (call.argument<Number>("durationMs") ?: 350).toLong()
-                        val acc = AgentAccessibilityService.instance
-                        if (acc != null) {
-                            acc.swipe(sx, sy, ex, ey, duration, result)
-                        } else {
-                            runRootAction(
-                                "swipe",
-                                mapOf(
-                                    "startX" to sx.toInt(),
-                                    "startY" to sy.toInt(),
-                                    "endX" to ex.toInt(),
-                                    "endY" to ey.toInt(),
-                                    "durationMs" to duration
-                                )
-                            ) { res ->
-                                result.success(res["success"] == true)
-                            }
+                        runRootAction(
+                            "swipe",
+                            mapOf(
+                                "startX" to sx,
+                                "startY" to sy,
+                                "endX" to ex,
+                                "endY" to ey,
+                                "durationMs" to duration
+                            )
+                        ) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
                     "scroll" -> {
                         val direction = call.argument<String>("direction") ?: "down"
-                        val acc = AgentAccessibilityService.instance
-                        if (acc != null) {
-                            acc.scroll(direction, result)
-                        } else {
-                            runRootAction(
-                                "scroll",
-                                mapOf("direction" to direction)
-                            ) { res ->
-                                result.success(res["success"] == true)
-                            }
+                        runRootAction("scroll", mapOf("direction" to direction)) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
                     "typeText" -> {
                         val text = call.argument<String>("text") ?: ""
-                        val acc = AgentAccessibilityService.instance
-                        if (acc != null) {
-                            result.success(acc.typeText(text))
-                        } else {
-                            runRootAction(
-                                "type_text",
-                                mapOf("text" to text)
-                            ) { res ->
-                                result.success(res["success"] == true)
-                            }
+                        runRootAction("type_text", mapOf("text" to text)) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
                     "pressKey" -> {
                         val key = call.argument<String>("key") ?: ""
-                        val acc = AgentAccessibilityService.instance
-                        if (acc != null) {
-                            result.success(acc.pressKey(key))
-                        } else {
-                            runRootAction(
-                                "key",
-                                mapOf("key" to key)
-                            ) { res ->
-                                result.success(res["success"] == true)
-                            }
+                        runRootAction("key", mapOf("key" to key)) { res ->
+                            result.success(res["success"] == true)
                         }
                     }
 
@@ -1346,29 +1250,6 @@ class MainActivity : FlutterActivity() {
                             pendingCameraResult = null
                             result.error("CAMERA_LAUNCH_FAILED", e.message, null)
                         }
-                    }
-
-                    // Macro recording is backed by AgentAccessibilityService
-                    // when accessibility is connected.
-                    "startMacroRecording" -> {
-                        val acc = AgentAccessibilityService.instance
-                        if (acc != null) {
-                            acc.startMacroRecording()
-                            result.success(true)
-                        } else {
-                            result.success(false)
-                        }
-                    }
-
-                    "stopMacroRecording" -> {
-                        val acc = AgentAccessibilityService.instance
-                        result.success(acc?.stopMacroRecording() ?: emptyList<Map<String, Any>>())
-                    }
-
-                    "isMacroRecording" -> {
-                        result.success(
-                            AgentAccessibilityService.instance?.getMacroRecordingStatus() ?: false
-                        )
                     }
 
                     // ---------------------------------------------------------

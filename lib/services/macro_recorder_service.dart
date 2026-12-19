@@ -23,13 +23,13 @@ class MacroRecorderService extends ChangeNotifier {
 
   /// Bangla reason shown when recording is requested.
   static const String recordingUnavailableMessage =
-      'ম্যাক্রো রেকর্ডিং এখন পাওয়া যাচ্ছে না। এটি আগে অ্যাক্সেসিবিলিটি ইভেন্টের ওপর নির্ভর করত, '
-      'যা এই বিল্ডে সরিয়ে দেওয়া হয়েছে (শুধু রুট)। আগে সেভ করা ম্যাক্রো রিপ্লে করা যাবে।';
+      'এই root-only বিল্ডে লাইভ ম্যাক্রো রেকর্ডিং এখনো চালু নেই। '
+      'আগে সেভ করা ম্যাক্রো রিপ্লে করা যাবে।';
 
   static String get localizedRecordingUnavailableMessage => AppText.t(
         recordingUnavailableMessage,
-        'Macro recording is unavailable. It previously relied on accessibility events, '
-        'which were removed in this root-only build. Saved macros can still be replayed.',
+        'Live macro recording is not available in this root-only build. '
+        'Previously saved macros can still be replayed.',
       );
 
   bool _isRecording = false;
