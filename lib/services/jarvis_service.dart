@@ -1820,13 +1820,15 @@ class JarvisService extends ChangeNotifier {
     // 3e-6b. Direct hybrid device control: accessibility/root screen actions,
     // file manager, APK lifecycle, SMS/notification replies and app context.
     final device = DeviceControlService.instance;
+    final deviceCommand = _normalizeBanglaDeviceCommand(trimmed);
+    final deviceLower = deviceCommand.toLowerCase();
 
-    if (lower == 'automation status' ||
-        lower == 'control status' ||
-        lower == 'accessibility status' ||
-        lower.contains('enable accessibility') ||
-        lower.contains('turn on accessibility')) {
-      if (lower.contains('enable') || lower.contains('turn on')) {
+    if (deviceLower == 'automation status' ||
+        deviceLower == 'control status' ||
+        deviceLower == 'accessibility status' ||
+        deviceLower.contains('enable accessibility') ||
+        deviceLower.contains('turn on accessibility')) {
+      if (deviceLower.contains('enable') || deviceLower.contains('turn on')) {
         await _automation.openAccessibilitySettings();
         await _finishDirectCommand(
           'Accessibility settings opened, sir. Enable JARVIS Screen Control there.',
@@ -1850,7 +1852,7 @@ class JarvisService extends ChangeNotifier {
     final coordinateTap = RegExp(
       r'^(?:tap|click|touch)\s+(?:at\s+)?(\d+)\s*[, ]+\s*(\d+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (coordinateTap != null) {
       final x = int.tryParse(coordinateTap.group(1) ?? '') ?? 0;
       final y = int.tryParse(coordinateTap.group(2) ?? '') ?? 0;
@@ -1867,7 +1869,7 @@ class JarvisService extends ChangeNotifier {
     final swipeMatch = RegExp(
       r'^swipe\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)(?:\s+(?:(?:in|over|duration)\s+)?(\d+)\s*ms?)?$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (swipeMatch != null) {
       final ok = await _automation.swipe(
         startX: int.tryParse(swipeMatch.group(1) ?? '') ?? 0,
@@ -1884,8 +1886,8 @@ class JarvisService extends ChangeNotifier {
     }
 
     if (RegExp(r'^scroll\s+(down|up|left|right)$', caseSensitive: false)
-        .hasMatch(trimmed)) {
-      final direction = trimmed.split(RegExp(r'\s+')).last.toLowerCase();
+        .hasMatch(deviceCommand)) {
+      final direction = deviceCommand.split(RegExp(r'\s+')).last.toLowerCase();
       final ok = await _automation.scroll(direction);
       await _finishDirectCommand(
         ok ? 'Scrolled $direction, sir.' : 'Scroll failed, sir.',
@@ -1897,7 +1899,7 @@ class JarvisService extends ChangeNotifier {
     final keyMatch = RegExp(
       r'^(?:press|key|hit)\s+(back|home|enter|recents?|notifications?|quick\s+settings|power\s+dialog|lock)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (keyMatch != null) {
       final rawKey = keyMatch.group(1)!.toLowerCase().replaceAll(RegExp(r'\s+'), '_');
       final key = rawKey == 'recent' ? 'recents' : rawKey;
@@ -1910,7 +1912,7 @@ class JarvisService extends ChangeNotifier {
     }
 
     final typeMatch = RegExp(r'^type\s+(.+)$', caseSensitive: false)
-        .firstMatch(trimmed);
+        .firstMatch(deviceCommand);
     if (typeMatch != null) {
       final text = _cleanCommandArg(typeMatch.group(1)!);
       final ok = text.isNotEmpty && await _automation.typeText(text);
@@ -1926,7 +1928,7 @@ class JarvisService extends ChangeNotifier {
     final clickLabelMatch = RegExp(
       r'^(?:click|tap)\s+(?:on\s+)?(?:the\s+)?(?:button\s+)?(?:text\s+|label\s+)?["\x27]?(.+)["\x27]?$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (clickLabelMatch != null &&
         !_looksLikeFilePath(clickLabelMatch.group(1)!)) {
       final label = _cleanCommandArg(clickLabelMatch.group(1)!);
@@ -1942,10 +1944,10 @@ class JarvisService extends ChangeNotifier {
       return;
     }
 
-    if (lower == 'screenshot' ||
-        lower == 'take screenshot' ||
-        lower == 'capture screen' ||
-        lower.contains('take a screenshot')) {
+    if (deviceLower == 'screenshot' ||
+        deviceLower == 'take screenshot' ||
+        deviceLower == 'capture screen' ||
+        deviceLower.contains('take a screenshot')) {
       final shot = await _automation.takeScreenshotBase64();
       await _finishDirectCommand(
         shot != null
@@ -1956,18 +1958,18 @@ class JarvisService extends ChangeNotifier {
       return;
     }
 
-    final isFileList = lower.startsWith('list files') ||
-        lower.startsWith('show files') ||
-        lower.startsWith('show me files') ||
-        lower.contains('files in ') ||
-        lower.startsWith('what is in ') ||
-        lower.startsWith("what's in ");
+    final isFileList = deviceLower.startsWith('list files') ||
+        deviceLower.startsWith('show files') ||
+        deviceLower.startsWith('show me files') ||
+        deviceLower.contains('files in ') ||
+        deviceLower.startsWith('what is in ') ||
+        deviceLower.startsWith("what's in ");
     if (isFileList) {
       String path = 'Download';
       final m = RegExp(
         r'(?:in|at|from|inside|of)\s+(?:the\s+)?(.+)$',
         caseSensitive: false,
-      ).firstMatch(trimmed);
+      ).firstMatch(deviceCommand);
       if (m != null) path = _cleanCommandArg(m.group(1)!);
       final entries = await device.listFiles(path, limit: 30);
       final body = entries.take(12).map((e) {
@@ -1986,11 +1988,11 @@ class JarvisService extends ChangeNotifier {
     final fileSearchMatch = RegExp(
       r'^(?:find|search\s+for|search|locate|where\s+is(?:\s+file)?|where\s+are)\s+(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (fileSearchMatch != null &&
-        !lower.contains('app') &&
-        !lower.contains('online') &&
-        !lower.contains('contact')) {
+        !deviceLower.contains('app') &&
+        !deviceLower.contains('online') &&
+        !deviceLower.contains('contact')) {
       final query = _cleanCommandArg(fileSearchMatch.group(1)!);
       final entries = await device.searchFiles(query, limit: 30);
       final body = entries
@@ -2009,9 +2011,9 @@ class JarvisService extends ChangeNotifier {
     final readFileMatch = RegExp(
       r'^(?:read|open|show|cat)\s+(?:the\s+)?(?:file\s+)?(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (readFileMatch != null &&
-        (lower.contains('file') ||
+        (deviceLower.contains('file') ||
             _looksLikeFilePath(readFileMatch.group(1)!))) {
       final path = _cleanCommandArg(readFileMatch.group(1)!);
       final res = await device.readFile(path);
@@ -2040,16 +2042,16 @@ class JarvisService extends ChangeNotifier {
     var m = RegExp(
       r'^(?:write|save|append)\s+(.+?)\s+(?:to|into)\s+(?:the\s+)?(?:file\s+)?(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (m != null) {
       writeContent = _cleanCommandArg(m.group(1)!);
       writePath = _cleanCommandArg(m.group(2)!);
-      appendWrite = lower.startsWith('append');
+      appendWrite = deviceLower.startsWith('append');
     }
     m = RegExp(
       r'^(?:write|save)\s+(?:to\s+)?(?:the\s+)?file\s+(.+?)\s*[:=]\s*(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (m != null) {
       writePath = _cleanCommandArg(m.group(1)!);
       writeContent = _cleanCommandArg(m.group(2)!);
@@ -2057,7 +2059,7 @@ class JarvisService extends ChangeNotifier {
     m = RegExp(
       r'^(?:write|create|make)\s+(?:a\s+)?(?:text\s+)?file\s+(.+?)\s+(?:with|saying|containing)\s+(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (m != null) {
       writePath = _cleanCommandArg(m.group(1)!);
       writeContent = _cleanCommandArg(m.group(2)!);
@@ -2065,7 +2067,7 @@ class JarvisService extends ChangeNotifier {
     m = RegExp(
       r'^edit\s+(?:the\s+)?(?:file\s+)?(.+?)\s+replace\s+(.+?)\s+with\s+(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (m != null) {
       writePath = _cleanCommandArg(m.group(1)!);
       replaceOld = _cleanCommandArg(m.group(2)!);
@@ -2110,16 +2112,16 @@ class JarvisService extends ChangeNotifier {
     final deleteMatch = RegExp(
       r'^(?:delete|remove)\s+(?:the\s+)?(?:file|folder|directory)?\s*(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (deleteMatch != null &&
-        (lower.contains('file') ||
-            lower.contains('folder') ||
-            lower.contains('directory') ||
+        (deviceLower.contains('file') ||
+            deviceLower.contains('folder') ||
+            deviceLower.contains('directory') ||
             _looksLikeFilePath(deleteMatch.group(1)!))) {
       final path = _cleanCommandArg(deleteMatch.group(1)!);
-      final recursive = lower.contains('folder') ||
-          lower.contains('directory') ||
-          lower.contains('recursive');
+      final recursive = deviceLower.contains('folder') ||
+          deviceLower.contains('directory') ||
+          deviceLower.contains('recursive');
       final ok = await device.deleteFile(path, recursive: recursive);
       await _finishDirectCommand(
         ok
@@ -2133,7 +2135,7 @@ class JarvisService extends ChangeNotifier {
     final makeDirMatch = RegExp(
       r'^(?:create|make|mkdir)\s+(?:a\s+)?(?:folder|directory)\s+(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (makeDirMatch != null) {
       final path = _cleanCommandArg(makeDirMatch.group(1)!);
       final ok = await device.makeDir(path);
@@ -2149,7 +2151,7 @@ class JarvisService extends ChangeNotifier {
     final moveMatch = RegExp(
       r'^(copy|move|rename)\s+(.+?)\s+to\s+(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (moveMatch != null &&
         (_looksLikeFilePath(moveMatch.group(2) ?? '') ||
             _looksLikeFilePath(moveMatch.group(3) ?? ''))) {
@@ -2171,11 +2173,11 @@ class JarvisService extends ChangeNotifier {
     final apkMatch = RegExp(
       r'^install\s+(?:an?\s+)?apk\s+(?:from\s+|file\s+)?(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed) ??
+    ).firstMatch(deviceCommand) ??
         RegExp(
           r'^install\s+(.+?\.apk)$',
           caseSensitive: false,
-        ).firstMatch(trimmed);
+        ).firstMatch(deviceCommand);
     if (apkMatch != null) {
       final path = _cleanCommandArg(apkMatch.group(1)!);
       final ok = await device.installApk(path);
@@ -2187,7 +2189,7 @@ class JarvisService extends ChangeNotifier {
       );
       return;
     }
-    if (lower == 'install apk' || lower == 'install apk file') {
+    if (deviceLower == 'install apk' || deviceLower == 'install apk file') {
       await _finishDirectCommand(
         'Give me the APK path, sir — for example, install apk Download/app.apk.',
         'APK PATH REQUIRED',
@@ -2198,7 +2200,7 @@ class JarvisService extends ChangeNotifier {
     final uninstallMatch = RegExp(
       r'^(?:uninstall|remove\s+app|delete\s+app)\s+(?:the\s+)?(?:app\s+|application\s+|package\s+)?(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (uninstallMatch != null) {
       final query = _cleanCommandArg(uninstallMatch.group(1)!);
       final app = await device.resolveInstalledApp(query);
@@ -2222,7 +2224,7 @@ class JarvisService extends ChangeNotifier {
     final smsMatch = RegExp(
       r'^(?:send\s+(?:an?\s+)?(?:sms|text|message)\s+to|text|message)\s+(.+?)\s*(?::|,\s*saying\s+|\s+saying\s+|\s+with\s+body\s+|\s+with\s+message\s+|\s+message\s+|\s+text\s+)\s*(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed);
+    ).firstMatch(deviceCommand);
     if (smsMatch != null) {
       final address = await _smsAddressFor(smsMatch.group(1)!);
       final body = _cleanCommandArg(smsMatch.group(2)!);
@@ -2239,11 +2241,11 @@ class JarvisService extends ChangeNotifier {
     final replyLastSmsMatch = RegExp(
       r'^reply\s+(?:to\s+)?(?:the\s+)?last\s+(?:sms|message|text)\s*[:,\-]?\s*(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed) ??
+    ).firstMatch(deviceCommand) ??
         RegExp(
           r'^reply\s+(.+?)\s+to\s+(?:the\s+)?last\s+(?:sms|message|text)$',
           caseSensitive: false,
-        ).firstMatch(trimmed);
+        ).firstMatch(deviceCommand);
     if (replyLastSmsMatch != null) {
       final body = _cleanCommandArg(replyLastSmsMatch.group(1)!);
       final res = await device.replyToLastSms(body);
@@ -2259,11 +2261,11 @@ class JarvisService extends ChangeNotifier {
     final replyNotificationMatch = RegExp(
       r'^reply\s+(?:to\s+notification|notification)\s*[:,\-]?\s*(.+)$',
       caseSensitive: false,
-    ).firstMatch(trimmed) ??
+    ).firstMatch(deviceCommand) ??
         RegExp(
           r'^reply\s+(?:to|on|in)\s+(.+?)\s*[:,\-]\s*(.+)$',
           caseSensitive: false,
-        ).firstMatch(trimmed);
+        ).firstMatch(deviceCommand);
     if (replyNotificationMatch != null) {
       final String body;
       final String? hint;
@@ -2284,11 +2286,11 @@ class JarvisService extends ChangeNotifier {
       return;
     }
 
-    if (lower == 'read messages' ||
-        lower == 'read sms' ||
-        lower == 'show messages' ||
-        lower.contains('last messages') ||
-        lower.contains('recent messages')) {
+    if (deviceLower == 'read messages' ||
+        deviceLower == 'read sms' ||
+        deviceLower == 'show messages' ||
+        deviceLower.contains('last messages') ||
+        deviceLower.contains('recent messages')) {
       final messages = await device.recentSms(limit: 8);
       if (messages.isEmpty) {
         await _finishDirectCommand('No SMS messages were found, sir.', 'SMS INBOX EMPTY');
@@ -2306,10 +2308,10 @@ class JarvisService extends ChangeNotifier {
       return;
     }
 
-    if (lower == 'where am i' ||
-        lower == 'what app is open' ||
-        lower.contains('current app') ||
-        lower.contains('which app am i in')) {
+    if (deviceLower == 'where am i' ||
+        deviceLower == 'what app is open' ||
+        deviceLower.contains('current app') ||
+        deviceLower.contains('which app am i in')) {
       final app = await device.foregroundApp();
       final label = (app['label'] ?? app['package'] ?? '').toString();
       await _finishDirectCommand(
@@ -3674,6 +3676,40 @@ Mastering the boundless road.
   // ------------------------------------------------------------------
   // Direct device command helpers
   // ------------------------------------------------------------------
+
+  static String _normalizeBanglaDeviceCommand(String text) {
+    var v = text.trim();
+    final replacements = <List<dynamic>>[
+      [r'^apk\s+ইনস্টল\s+করো\s+', 'install apk '],
+      [r'^ইনস্টল\s+করো\s+', 'install '],
+      [r'^আনইনস্টল\s+করো\s+', 'uninstall '],
+      [r'^অ্যাপ\s+মুছে\s+ফেলো\s+', 'uninstall '],
+      [r'^ফাইল\s+তালিকা\s*', 'list files '],
+      [r'^ফোল্ডারে\s+কী\s+আছে\s*', 'list files '],
+      [r'^ফাইল\s+খুঁজে\s+দাও\s+', 'find '],
+      [r'^কোথায়\s+', 'find '],
+      [r'^ফাইল\s+পড়ো\s+', 'read file '],
+      [r'^ফাইল\s+দেখাও\s+', 'read file '],
+      [r'^ফাইল\s+লিখো\s+', 'write file '],
+      [r'^মেসেজ\s+পাঠাও\s+', 'send sms to '],
+      [r'^এসএমএস\s+পাঠাও\s+', 'send sms to '],
+      [r'^জবাব\s+দাও\s+', 'reply '],
+      [r'^রিপ্লাই\s+দাও\s+', 'reply '],
+      [r'^নিচে\s+স্ক্রল\s+করো\s*', 'scroll down'],
+      [r'^ওপরে\s+স্ক্রল\s+করো\s*', 'scroll up'],
+      [r'^ট্যাপ\s+করো\s+', 'tap '],
+      [r'^চাপ\s+দাও\s+', 'tap '],
+      [r'^স্ক্রিনশট\s+নাও\s*', 'take screenshot'],
+      [r'^কোন\s+অ্যাপে\s+আছি\s*', 'where am i'],
+    ];
+    for (final pair in replacements) {
+      v = v.replaceFirst(
+        RegExp(pair[0] as String, caseSensitive: false),
+        pair[1] as String,
+      );
+    }
+    return v.trim();
+  }
 
   static String _cleanCommandArg(String value) {
     var v = value.trim().replaceAll(RegExp(r'^["\x27`]+|["\x27`]+$'), '').trim();

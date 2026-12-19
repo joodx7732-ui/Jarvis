@@ -53,6 +53,8 @@ class GeminiClient {
     required int maxTokens,
     required double temperature,
     required bool stream,
+    bool jsonMode = false,
+    bool noThinking = false,
   }) {
     final systemParts = <String>[];
     final contents = <Map<String, dynamic>>[];
@@ -110,9 +112,11 @@ class GeminiClient {
 
     final payload = <String, dynamic>{
       'contents': contents,
-      'generationConfig': {
+      'generationConfig': <String, dynamic>{
         'temperature': temperature,
         'maxOutputTokens': maxTokens,
+        if (jsonMode) 'responseMimeType': 'application/json',
+        if (noThinking) 'thinkingConfig': {'thinkingBudget': 0},
       },
     };
     if (systemParts.isNotEmpty) {
@@ -164,6 +168,9 @@ class GeminiClient {
   Future<String> generate({
     required List<Map<String, dynamic>> messages,
     String? model,
+    int? maxTokens,
+    bool jsonMode = false,
+    bool noThinking = false,
   }) async {
     final settings = SettingsService.instance;
     final key = settings.apiKey.trim();
@@ -180,62 +187,99 @@ class GeminiClient {
         'No Gemini model is selected.',
       ));
     }
-
+    final effectiveMax = maxTokens ?? settings.maxTokens;
     final uri = Uri.parse(
       '$_host/$_apiVersion/models/$selectedModel:generateContent',
     );
-    final payload = _buildPayload(
-      messages,
-      maxTokens: settings.maxTokens,
-      temperature: settings.temperature,
-      stream: false,
-    );
 
-    http.Response res;
-    try {
-      res = await _client
-          .post(
-            uri,
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': key,
-            },
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 90));
-    } on TimeoutException {
-      throw GeminiException(AppText.t(
-          'Gemini অনুরোধ সময়সীমা (৯০ সেকেন্ড) ছাড়িয়ে গেছে। আবার চেষ্টা করুন।',
-          'The Gemini request timed out after 90 seconds. Try again.'));
-    } catch (e) {
-      throw GeminiException(AppText.t(
-        'নেটওয়ার্ক সমস্যা: ইন্টারনেট সংযোগ যাচাই করুন। ($e)',
-        'Network error: check your internet connection. ($e)',
-      ));
-    }
+    Future<String> postOnce({
+      required int tokenLimit,
+      required bool retryPass,
+      required bool skipThinking,
+    }) async {
+      final payload = _buildPayload(
+        messages,
+        maxTokens: tokenLimit,
+        temperature: settings.temperature,
+        stream: false,
+        jsonMode: jsonMode,
+        noThinking: noThinking && !skipThinking && (retryPass || selectedModel.contains('2.5')),
+      );
 
-    if (res.statusCode != 200) {
-      throw _mapHttpError(res.statusCode, res.body);
-    }
-
-    try {
-      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-      if (decoded is! Map) {
+      http.Response res;
+      try {
+        res = await _client
+            .post(
+              uri,
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': key,
+              },
+              body: jsonEncode(payload),
+            )
+            .timeout(const Duration(seconds: 90));
+      } on TimeoutException {
         throw GeminiException(AppText.t(
-          'Gemini থেকে অপ্রত্যাশিত উত্তর এসেছে।',
-          'Gemini returned an unexpected response.',
+            'Gemini অনুরোধ সময়সীমা (৯০ সেকেন্ড) ছাড়িয়ে গেছে। আবার চেষ্টা করুন।',
+            'The Gemini request timed out after 90 seconds. Try again.'));
+      } catch (e) {
+        throw GeminiException(AppText.t(
+          'নেটওয়ার্ক সমস্যা: ইন্টারনেট সংযোগ যাচাই করুন। ($e)',
+          'Network error: check your internet connection. ($e)',
         ));
       }
-      final text = _extractText(decoded);
-      if (text != null && text.trim().isNotEmpty) return text;
-      throw _emptyResponseError(decoded);
-    } on GeminiException {
-      rethrow;
-    } catch (e) {
-      throw GeminiException(AppText.t(
-        'Gemini উত্তর বিশ্লেষণ করা যায়নি: $e',
-        'Could not parse the Gemini response: $e',
-      ));
+
+      if (res.statusCode != 200) {
+        throw _mapHttpError(res.statusCode, res.body);
+      }
+
+      try {
+        final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+        if (decoded is! Map) {
+          throw GeminiException(AppText.t(
+            'Gemini থেকে অপ্রত্যাশিত উত্তর এসেছে।',
+            'Gemini returned an unexpected response.',
+          ));
+        }
+        final text = _extractText(decoded);
+        if (text != null && text.trim().isNotEmpty) return text;
+        throw _emptyResponseError(decoded);
+      } on GeminiException {
+        rethrow;
+      } catch (e) {
+        throw GeminiException(AppText.t(
+          'Gemini উত্তর বিশ্লেষণ করা যায়নি: $e',
+          'Could not parse the Gemini response: $e',
+        ));
+      }
+    }
+
+    try {
+      return await postOnce(
+        tokenLimit: effectiveMax,
+        retryPass: false,
+        skipThinking: false,
+      );
+    } on GeminiException catch (first) {
+      final msg = first.message.toLowerCase();
+      if (msg.contains('thinkingconfig')) {
+        return postOnce(
+          tokenLimit: effectiveMax,
+          retryPass: false,
+          skipThinking: true,
+        );
+      }
+      final retryable = jsonMode ||
+          noThinking ||
+          msg.contains('max_tokens') ||
+          msg.contains('ran out of tokens') ||
+          msg.contains('empty reply');
+      if (!retryable) rethrow;
+      return postOnce(
+        tokenLimit: effectiveMax < 1024 ? 2048 : effectiveMax + 1024,
+        retryPass: true,
+        skipThinking: false,
+      );
     }
   }
 

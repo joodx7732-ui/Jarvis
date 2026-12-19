@@ -597,6 +597,13 @@ class JarvisIntent {
         systemCommand: 'back',
       );
     }
+    final banglaActionTriggers = <String>[
+      'খোলো', 'খুলে দাও', 'ওপেন করো', 'চালু করো', 'চালাও',
+      'বন্ধ করো', 'ইনস্টল করো', 'ডাউনলোড করো', 'কল করো',
+      'পাঠাও', 'বাজাও', 'খুঁজে দাও', 'সার্চ করো',
+      'দেখাও', 'পড়ো', 'লিখো', 'সংরক্ষণ করো', 'মুছে ফেলো',
+    ];
+    final hasBanglaAction = banglaActionTriggers.any(lower.contains);
     if (lower.startsWith('open ') ||
         lower.startsWith('play ') ||
         lower.startsWith('send ') ||
@@ -604,7 +611,8 @@ class JarvisIntent {
         lower.startsWith('call ') ||
         lower.startsWith('install ') ||
         lower.startsWith('download ') ||
-        lower.startsWith('search ')) {
+        lower.startsWith('search ') ||
+        hasBanglaAction) {
       return JarvisIntent(
         type: JarvisIntentType.action,
         spoken: 'Right away, sir. Executing command.',
@@ -729,9 +737,21 @@ ${AppText.responseLanguageRule}
 ''';
   }
 
-  Future<String> _generate(List<Map<String, dynamic>> messages) async {
+  Future<String> _generate(
+    List<Map<String, dynamic>> messages, {
+    bool structured = false,
+  }) async {
+    final settings = SettingsService.instance;
+    final tokenLimit = structured && settings.maxTokens < 1024
+        ? 1024
+        : settings.maxTokens;
     try {
-      return await GeminiClient.instance.generate(messages: messages);
+      return await GeminiClient.instance.generate(
+        messages: messages,
+        maxTokens: structured ? tokenLimit : null,
+        jsonMode: structured,
+        noThinking: structured,
+      );
     } on GeminiException catch (e) {
       throw AiException(e.message, statusCode: e.statusCode);
     }
@@ -937,13 +957,28 @@ ${AppText.responseLanguageRule}
     });
 
     try {
-      final raw = await _generate(messages);
-      final clean = raw.trim();
+      String clean = (await _generate(messages, structured: true)).trim();
       final start = clean.indexOf('{');
       final end = clean.lastIndexOf('}');
       if (start != -1 && end != -1 && end >= start) {
-        final decoded = jsonDecode(clean.substring(start, end + 1));
-        if (decoded is Map) {
+        Map<String, dynamic>? decoded;
+        try {
+          final parsed = jsonDecode(clean.substring(start, end + 1));
+          if (parsed is Map) {
+            decoded = parsed.map((k, v) => MapEntry(k.toString(), v));
+          }
+        } on FormatException {
+          clean = (await _generate(messages, structured: true)).trim();
+          final retryStart = clean.indexOf('{');
+          final retryEnd = clean.lastIndexOf('}');
+          if (retryStart != -1 && retryEnd >= retryStart) {
+            final parsed = jsonDecode(clean.substring(retryStart, retryEnd + 1));
+            if (parsed is Map) {
+              decoded = parsed.map((k, v) => MapEntry(k.toString(), v));
+            }
+          }
+        }
+        if (decoded != null) {
           final typeStr = decoded['type']?.toString().toLowerCase() ?? 'chat';
           final spoken = decoded['spoken']?.toString() ??
               AppText.t(
