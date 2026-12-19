@@ -4,7 +4,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../models/task_history_entry.dart';
+import 'app_launcher_service.dart';
 import 'app_localization.dart';
+import 'device_control_service.dart';
+import 'jarvis_tools_service.dart';
+import 'root_service.dart';
+import 'screen_automation_service.dart';
+import 'system_control_service.dart';
+import 'task_executor.dart';
 import 'settings_service.dart';
 import 'voice_service.dart';
 
@@ -78,7 +86,10 @@ Prefer short spoken replies unless the user explicitly asks for depth.
 Understand both Bangla and English, including mixed Bangla-English speech.
 Primary reply language: $activeLanguage.
 Do not read out markdown, code fences, URLs or bullet symbols unless needed.
-Never invent device actions you cannot actually perform.
+You have device-control tools. When the user asks for a phone action, call the right tool first, then speak the result based on the tool response.
+If a tool fails, say so honestly; never claim success.
+Risky tools (send_sms, close_app) need the user's spoken confirmation first. Ask, then call again with confirmed=true.
+Bangla app names: ইউটিউব=YouTube, হোয়াটসঅ্যাপ=WhatsApp, ক্রোম=Chrome, সেটিংস=Settings, ফেসবুক=Facebook, ম্যাপস=Maps, জিমেইল=Gmail, প্লে স্টোর=Play Store.
 ${AppText.responseLanguageRule}''';
   }
 
@@ -218,11 +229,171 @@ ${AppText.responseLanguageRule}''';
     await stopLiveVoice(reason: 'app backgrounded');
   }
 
+  static String _strArg(Map<String, dynamic> args, String key) =>
+      (args[key] ?? '').toString();
+
+  static double _numArg(Map<String, dynamic> args, String key, {double fallback = 0}) {
+    final value = args[key];
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? fallback;
+  }
+
+  Future<void> _handleToolCalls(List<dynamic> calls) async {
+    final responses = <Map<String, dynamic>>[];
+    for (final raw in calls) {
+      if (raw is! Map) continue;
+      final call = Map<String, dynamic>.from(raw);
+      final id = (call['id'] ?? '').toString();
+      final name = (call['name'] ?? '').toString();
+      final rawArgs = call['args'];
+      final args = rawArgs is Map
+          ? Map<String, dynamic>.from(rawArgs)
+          : <String, dynamic>{};
+      final result = await _executeLiveTool(name, args);
+      responses.add({'id': id, 'name': name, 'response': result});
+    }
+    if (responses.isEmpty) return;
+    try {
+      await _channel.invokeMethod<bool>('sendToolResponse', {'responses': responses});
+    } catch (e) {
+      debugPrint('[LiveVoice] sendToolResponse failed: $e');
+    }
+  }
+
+  Future<Map<String, dynamic>> _executeLiveTool(
+    String name,
+    Map<String, dynamic> args,
+  ) async {
+    try {
+      switch (name) {
+        case 'open_app':
+          final query = _strArg(args, 'app');
+          final opened = await AppLauncherService.instance.launch(query);
+          return {
+            'ok': opened != null,
+            'message': opened != null ? 'Opened $opened' : 'App not found'
+          };
+        case 'close_app':
+          if (args['confirmed'] != true) {
+            return {
+              'ok': false,
+              'message': 'Close app needs spoken confirmation first.'
+            };
+          }
+          final query = _strArg(args, 'app');
+          final app = await RootService.instance.runAction(
+            'list_packages',
+            params: const {'thirdPartyOnly': false},
+          );
+          final packages = (app.data is Map) ? (app.data as Map)['packages'] : null;
+          String? pkg;
+          if (packages is List) {
+            for (final item in packages) {
+              if (item is! Map) continue;
+              final candidate = item['package']?.toString() ?? '';
+              if (candidate.toLowerCase().contains(query.toLowerCase())) {
+                pkg = candidate;
+                break;
+              }
+            }
+          }
+          if (pkg == null) {
+            return {'ok': false, 'message': 'App not found'};
+          }
+          final res = await RootService.instance.runAction(
+            'app_force_stop',
+            params: {'package': pkg},
+          );
+          return {'ok': res.success, 'message': res.message};
+        case 'run_task':
+          final goal = _strArg(args, 'goal');
+          if (goal.isEmpty) return {'ok': false, 'message': 'Goal is empty'};
+          final status = await TaskExecutor.instance.executeTask(goal);
+          return {'ok': status == TaskStatus.success, 'message': status.name};
+        case 'tap_text':
+          final text = _strArg(args, 'text');
+          final nodes = await ScreenAutomationService.instance.dumpScreen();
+          final ok = await ScreenAutomationService.instance.clickText(text, nodes: nodes);
+          return {'ok': ok, 'message': ok ? 'Tapped' : 'Label not found'};
+        case 'type_text':
+          final ok = await ScreenAutomationService.instance.typeText(_strArg(args, 'text'));
+          return {'ok': ok, 'message': ok ? 'Typed' : 'No focused field'};
+        case 'press_key':
+          final ok = await ScreenAutomationService.instance.pressKey(_strArg(args, 'key'));
+          return {'ok': ok, 'message': ok ? 'Key pressed' : 'Key failed'};
+        case 'take_screenshot':
+          final shot = await ScreenAutomationService.instance.takeScreenshotBase64();
+          return {
+            'ok': shot != null,
+            'message': shot != null ? 'Screenshot captured' : 'Screenshot failed'
+          };
+        case 'call_contact':
+          final target = _strArg(args, 'name');
+          final contacts = await SystemControlService.instance.searchContacts(target);
+          String? phone;
+          for (final c in contacts) {
+            if (c.phone != null && c.phone!.isNotEmpty) {
+              phone = c.phone;
+              break;
+            }
+          }
+          if (phone == null) return {'ok': false, 'message': 'Contact not found'};
+          final ok = await SystemControlService.instance.dial(phone);
+          return {'ok': ok, 'message': ok ? 'Dialing $phone' : 'Dial failed'};
+        case 'send_sms':
+          if (args['confirmed'] != true) {
+            return {
+              'ok': false,
+              'message': 'Sending SMS needs spoken confirmation first.'
+            };
+          }
+          final res = await DeviceControlService.instance.sendSms(
+            address: _strArg(args, 'to'),
+            body: _strArg(args, 'body'),
+          );
+          return {
+            'ok': res['success'] == true,
+            'message': (res['message'] ?? 'SMS attempted').toString()
+          };
+        case 'set_brightness':
+          final raw = _numArg(args, 'level').clamp(0.0, 100.0) / 100.0;
+          final ok = await SystemControlService.instance.setBrightness(raw);
+          return {'ok': ok, 'message': ok ? 'Brightness set' : 'Brightness failed'};
+        case 'set_volume':
+          final raw = _numArg(args, 'level').clamp(0.0, 100.0) / 100.0;
+          await SystemControlService.instance.setVolume(raw);
+          return {'ok': true, 'message': 'Volume set'};
+        case 'get_battery':
+          final status = await JarvisToolsService.instance.getBatteryStatus();
+          return {
+            'ok': true,
+            'message': 'Battery ${status['level']}%'
+          };
+        case 'get_time':
+          return {
+            'ok': true,
+            'message': JarvisToolsService.instance.getCurrentDateTime()
+          };
+        default:
+          return {'ok': false, 'message': 'Unknown tool: $name'};
+      }
+    } catch (e) {
+      return {'ok': false, 'message': '$e'};
+    }
+  }
+
   void _onNativeEvent(dynamic raw) {
     if (raw is! Map) return;
     final event = Map<String, dynamic>.from(raw);
     final type = (event['type'] ?? '').toString();
     switch (type) {
+      case 'toolCall':
+        final calls = event['calls'];
+        if (calls is List) unawaited(_handleToolCalls(calls));
+        break;
+      case 'toolCancellation':
+        debugPrint('[LiveVoice] tool cancellation received');
+        break;
       case 'connecting':
         if (!_sessionOpen) break;
         errorMessage.value = null;

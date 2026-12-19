@@ -40,6 +40,43 @@ object GeminiLiveProtocol {
         val resumeHandle: String?,
     )
 
+    private fun functionDecl(
+        name: String,
+        description: String,
+        params: Map<String, String>,
+    ): JSONObject = JSONObject()
+        .put("name", name)
+        .put("description", description)
+        .put(
+            "parameters",
+            JSONObject()
+                .put("type", "OBJECT")
+                .put(
+                    "properties",
+                    JSONObject().apply {
+                        params.forEach { (key, type) ->
+                            put(key, JSONObject().put("type", type))
+                        }
+                    },
+                )
+                .put("required", JSONArray(params.keys)),
+        )
+
+    private fun toolDeclarations(): JSONArray = JSONArray()
+        .put(functionDecl("open_app", "Open an installed app by name or package.", mapOf("app" to "STRING")))
+        .put(functionDecl("close_app", "Force stop an installed app. Risky: ask the user first.", mapOf("app" to "STRING")))
+        .put(functionDecl("run_task", "Run a multi-step on-device automation task.", mapOf("goal" to "STRING")))
+        .put(functionDecl("tap_text", "Tap a visible on-screen label.", mapOf("text" to "STRING")))
+        .put(functionDecl("type_text", "Type into the focused input field.", mapOf("text" to "STRING")))
+        .put(functionDecl("press_key", "Press a system key: back, home, enter, recents.", mapOf("key" to "STRING")))
+        .put(functionDecl("take_screenshot", "Capture the current screen.", emptyMap()))
+        .put(functionDecl("call_contact", "Call a contact by name or phone number.", mapOf("name" to "STRING")))
+        .put(functionDecl("send_sms", "Send an SMS. Risky: ask the user first.", mapOf("to" to "STRING", "body" to "STRING", "confirmed" to "BOOLEAN")))
+        .put(functionDecl("set_brightness", "Set screen brightness from 0 to 100.", mapOf("level" to "NUMBER")))
+        .put(functionDecl("set_volume", "Set media volume from 0 to 100.", mapOf("level" to "NUMBER")))
+        .put(functionDecl("get_battery", "Get battery level and charging state.", emptyMap()))
+        .put(functionDecl("get_time", "Get current local date and time.", emptyMap()))
+
     fun setupMessage(setup: Setup): String {
         val generation = JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
         if (!setup.voice.isNullOrBlank()) {
@@ -66,6 +103,7 @@ object GeminiLiveProtocol {
         }
 
         val body = JSONObject()
+            .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", toolDeclarations())))
             .put(
                 "model",
                 if (setup.model.startsWith("models/")) setup.model else "models/${setup.model}",

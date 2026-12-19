@@ -8,6 +8,8 @@ import android.os.Looper
 import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -364,12 +366,20 @@ class GeminiLiveEngine(
             }
 
             is LiveEvent.ToolCall -> {
-                // This session declares no tools, so no tool call should arrive.
-                Log.w(TAG, "Ignoring unexpected tool call (${event.calls.size})")
+                val calls = event.calls.map { call ->
+                    val args = HashMap<String, Any?>()
+                    val keys = call.args.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        args[key] = call.args.opt(key)
+                    }
+                    mapOf("id" to call.id, "name" to call.name, "args" to args)
+                }
+                emit("toolCall", mapOf("calls" to calls))
             }
 
             is LiveEvent.ToolCancelled -> {
-                Log.w(TAG, "Ignoring unexpected tool cancellation (${event.ids.size})")
+                emit("toolCancellation", mapOf("ids" to event.ids))
             }
         }
     }
@@ -540,6 +550,18 @@ class GeminiLiveEngine(
             )
             stopInternal("connection lost", emitDisconnected = false, manual = false)
         }
+    }
+
+    fun sendToolResponses(responses: List<Map<String, Any?>>) {
+        val socket = socket ?: return
+        if (!active) return
+        val array = JSONArray()
+        for (response in responses) {
+            array.put(JSONObject(response))
+        }
+        val message = JSONObject()
+            .put("toolResponse", JSONObject().put("functionResponses", array))
+        socket.send(message.toString())
     }
 
     private fun sendMicChunk(gen: Long, pcm: ByteArray) {

@@ -906,6 +906,20 @@ class MainActivity : FlutterActivity() {
                 "isLiveSessionActive" -> {
                     result.success(liveEngine?.isActive == true)
                 }
+
+                "sendToolResponse" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val raw = (call.argument<Any>("responses") as? List<*>) ?: emptyList<Any?>()
+                    val responses = raw.mapNotNull { item ->
+                        (item as? Map<*, *>)?.map { (k, v) -> k.toString() to v }
+                    }
+                    if (responses.isEmpty()) {
+                        result.error("BAD_ARGS", "No tool responses supplied", null)
+                        return@setMethodCallHandler
+                    }
+                    liveEngine?.sendToolResponses(responses)
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }
